@@ -1,4 +1,5 @@
 // A layout-only host for the actual native bar. Never supplies extra material.
+// Welded at the bottom: zero reclaim fallback, zero destructive circuit-break teardown.
 static char gsDockLink,gsDockBreakerKey;
 static BOOL gsNear(CGFloat a,CGFloat b){return fabs(a-b)<.5;}
 // GS_DOCK_GEOMETRY_BEGIN
@@ -31,16 +32,14 @@ static BOOL gsDockTargetGS(CGRect root,CGRect safe,CGRect tab,CGRect keyboard,CG
 @property(nonatomic,strong) UIView *nativeParent;
 @property(nonatomic) NSUInteger nativeIndex;
 @property(nonatomic) CGRect nativeFrame;
-@property(nonatomic) BOOL nativeMask,adjusting,stopped,scheduled,reserved,captured,rejected;
-@property(nonatomic) CFTimeInterval reclaimWindow;
-@property(nonatomic) NSUInteger reclaimCount;
+@property(nonatomic) BOOL nativeMask,adjusting,stopped,reserved,captured;
 @property(nonatomic,strong) NSMutableArray<NSLayoutConstraint *> *nativeRules;
 @property(nonatomic,weak) UITableView *table;
 @property(nonatomic,strong) UIView *header;
 @property(nonatomic,weak) UIViewController *insetOwner;
 @property(nonatomic) CGFloat insetBase,insetAdded;
 @property(nonatomic) CGRect keyboardFrame;
-@property(nonatomic) BOOL keyboardKnown,keyboardAnimating;
+@property(nonatomic) BOOL keyboardKnown;
 - (void)refresh;
 - (void)place;
 - (void)stop;
@@ -49,15 +48,14 @@ static BOOL gsDockTargetGS(CGRect root,CGRect safe,CGRect tab,CGRect keyboard,CG
 @property(nonatomic,weak) GSUDockHost *host;
 @property(nonatomic,weak) UIViewController *owner;
 @property(nonatomic,weak) UISearchController *controller;
-@property(nonatomic) BOOL rejected,active;
 @end
 @implementation GSUDockLink
 @end
 static GSUDockHost *dockHostGS(UISearchBar *bar){
     GSUDockLink *link=objc_getAssociatedObject(bar,&gsDockLink);return link.host;
 }
-static BOOL dockRejectedGS(UISearchBar *bar){
-    GSUDockLink *link=objc_getAssociatedObject(bar,&gsDockLink);return link.rejected;
+static BOOL dockRejectedGS(__unused UISearchBar *bar){
+    return NO;
 }
 static UIView *gsDockViewGS(id item){
     if([item isKindOfClass:UILayoutGuide.class])return [(UILayoutGuide *)item owningView];
@@ -122,10 +120,7 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
     UISearchBar *b=self.bar;
     if(b){
         GSUDockLink *link=objc_getAssociatedObject(b,&gsDockLink);
-        if(link && link.host==self){
-            link.host=nil;
-            if(self.rejected)link.rejected=YES;
-        }
+        if(link && link.host==self)link.host=nil;
         objc_setAssociatedObject(b.searchTextField,&gsDockSource,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if(b.superview==self && self.captured){
             [b removeFromSuperview];
@@ -143,45 +138,26 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
     self.adjusting=NO;
 }
 - (void)refresh {
-    if(self.stopped || self.adjusting || self.scheduled)return;
-    self.scheduled=YES;
-    __weak GSUDockHost *weakSelf=self;
-    dispatch_async(dispatch_get_main_queue(),^{
-        GSUDockHost *s=weakSelf;if(!s)return;
-        s.scheduled=NO;[s place];
-    });
+    if(self.stopped || self.adjusting)return;
+    [self place];
 }
-- (void)editing:(__unused NSNotification *)note {[self refresh];}
+- (void)editing:(__unused NSNotification *)note {[self place];}
 - (void)keyboard:(NSNotification *)note {
     if(self.stopped)return;
     if([note.name isEqual:UIKeyboardDidHideNotification]){
-        self.keyboardKnown=NO;self.keyboardFrame=CGRectZero;[self refresh];return;
+        self.keyboardKnown=NO;self.keyboardFrame=CGRectZero;[self place];return;
     }
     NSValue *val=note.userInfo[UIKeyboardFrameEndUserInfoKey];
-    if(val){self.keyboardFrame=val.CGRectValue;self.keyboardKnown=YES;[self refresh];}
+    if(val){self.keyboardFrame=val.CGRectValue;self.keyboardKnown=YES;[self place];}
 }
 - (void)place {
     if(self.stopped || self.adjusting)return;
     UISearchController *sc=self.controller;
-    // Never fight UIKit mid-transition (push/pop or search presentation/dismissal).
-    if(self.navigation.transitionCoordinator || sc.isBeingPresented || sc.isBeingDismissed)return;
     UISearchBar *b=self.bar;UIView *root=[self hostRoot];
     if(!b || !root || !root.window || (self.item && self.item.searchController!=sc)){[self stop];return;}
     if(b.showsScopeBar || b.scopeButtonTitles.count>1){[self stop];return;}
-    // Detect tug-of-war: if UIKit keeps pulling the searchBar out of GSUDockHost,
-    // gracefully yield docking for this bar (keeps GlassPlatter surface stable).
-    if(self.captured && b.superview && b.superview!=self){
-        CFTimeInterval now=CACurrentMediaTime();
-        if(self.reclaimWindow<=0 || (now-self.reclaimWindow)>1.0){self.reclaimWindow=now;self.reclaimCount=1;}
-        else self.reclaimCount++;
-        if(self.reclaimCount>3){
-            GSLog(@"dock",@"system-reclaimed",[NSString stringWithFormat:@"bar=%@ parent=%@",NSStringFromClass(b.class),NSStringFromClass(b.superview.class)]);
-            self.rejected=YES;[self stop];return;
-        }
-    }
-    if(!gsCircuitCheckGS(self,&gsDockBreakerKey,40,1.0,@"dock")){
-        self.rejected=YES;[self stop];return;
-    }
+    // Never tear down on circuit-break; just skip redundant writes in the same burst.
+    if(!gsCircuitCheckGS(self,&gsDockBreakerKey,120,1.0,@"dock"))return;
     self.adjusting=YES;
     UIWindow *w=root.window;
     CGRect safe=[w convertRect:UIEdgeInsetsInsetRect(w.bounds,w.safeAreaInsets) toView:root];
@@ -207,21 +183,24 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
         }
     }
     CGRect target=CGRectZero;CGFloat reserve=60;
-    if(!gsDockTargetGS(root.bounds,safe,tabRect,kbRect,&target,&reserve)){self.adjusting=NO;[self stop];return;}
-    if(self.superview!=root){[self removeFromSuperview];[root addSubview:self];}
-    if(b.superview!=self){
-        [self captureNativePlacement];[b removeFromSuperview];[self addSubview:b];
-        b.translatesAutoresizingMaskIntoConstraints=YES;
-    }
-    if(!CGRectEqualToRect(self.frame,target))self.frame=target;
-    CGRect barRect=self.bounds;
-    if(!CGRectEqualToRect(b.frame,barRect))b.frame=barRect;
-    if(b.alpha<0.95)b.alpha=1.0;
-    if(root.subviews.lastObject!=self)[root bringSubviewToFront:self];
+    if(!gsDockTargetGS(root.bounds,safe,tabRect,kbRect,&target,&reserve)){self.adjusting=NO;return;}
+    [UIView performWithoutAnimation:^{
+        if(self.superview!=root){[self removeFromSuperview];[root addSubview:self];}
+        if(b.superview!=self){
+            [self captureNativePlacement];[b removeFromSuperview];[self addSubview:b];
+            b.translatesAutoresizingMaskIntoConstraints=YES;
+        }
+        if(!CGRectEqualToRect(self.frame,target))self.frame=target;
+        CGRect barRect=self.bounds;
+        if(!CGRectEqualToRect(b.frame,barRect))b.frame=barRect;
+        if(b.alpha<0.95)b.alpha=1.0;
+        if(b.hidden)b.hidden=NO;
+        if(root.subviews.lastObject!=self)[root bringSubviewToFront:self];
+    }];
     if(!objc_getAssociatedObject(b.searchTextField,&gsDockSource)){
         objc_setAssociatedObject(b.searchTextField,&gsDockSource,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [b.searchTextField setNeedsLayout];
     }
+    GSField(b.searchTextField);
     CGFloat extra=MAX(reserve,MIN(78,uncovered-CGRectGetMinY(target)));
     [self reserveInset:extra];
     GSLog(@"dock",@"placed",[NSString stringWithFormat:@"bar=%@ rect=%.0f,%.0f,%.0f,%.0f res=%.0f",NSStringFromClass(b.class),target.origin.x,target.origin.y,target.size.width,target.size.height,extra]);

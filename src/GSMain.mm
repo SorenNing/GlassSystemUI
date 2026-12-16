@@ -92,14 +92,16 @@ static UIView *GSPlatterApply(UIView *host,CGRect frame,CGFloat radius,double tr
         glass.userInteractionEnabled=NO;
         objc_setAssociatedObject(host,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if(glass.superview!=host){
-        [glass removeFromSuperview];
-        [host insertSubview:glass atIndex:0];
-    }else if(host.subviews.firstObject!=glass){
-        [host sendSubviewToBack:glass];
-    }
-    if(!CGRectEqualToRect(glass.frame,frame))glass.frame=frame;
-    GSConfigurePlatter((__bridge void *)glass,radius,transparency,glow,shade,shadow);
+    [UIView performWithoutAnimation:^{
+        if(glass.superview!=host){
+            [glass removeFromSuperview];
+            [host insertSubview:glass atIndex:0];
+        }else if(host.subviews.firstObject!=glass){
+            [host sendSubviewToBack:glass];
+        }
+        if(!CGRectEqualToRect(glass.frame,frame))glass.frame=frame;
+        GSConfigurePlatter((__bridge void *)glass,radius,transparency,glow,shade,shadow);
+    }];
     return glass;
 }
 static void GSPlatterRemove(UIView *host){
@@ -217,7 +219,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.6 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.7 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         afterLayoutGS(UISearchTextField.class,@selector(layoutSubviews),^(id f){GSField(f);});
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});
@@ -232,6 +234,8 @@ static void installGS(void){
         afterLayoutGS(UISearchBar.class,@selector(didMoveToWindow),^(id v){registerBarGS(v);});
         afterLayoutGS(UISearchBar.class,@selector(layoutSubviews),^(id v){registerBarGS(v);});
         afterLayoutGS(UINavigationController.class,@selector(viewDidLayoutSubviews),^(id n){scheduleDockGS(n);});
+        afterBoolGS(UINavigationController.class,@selector(viewWillAppear:),^(id n){scheduleDockGS(n);});
+        afterBoolGS(UINavigationController.class,@selector(viewDidAppear:),^(id n){scheduleDockGS(n);});
         afterLayoutGS(UISearchController.class,@selector(viewDidLayoutSubviews),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(setActive:),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(viewDidAppear:),^(id sc){searchControllerGS(sc);});
@@ -242,4 +246,4 @@ static void installGS(void){
         installShareGS();
     });
 }
-__attribute__((constructor)) static void beginGS(void){dispatch_async(dispatch_get_main_queue(),^{installGS();});}
+__attribute__((constructor)) static void beginGS(void){installGS();}

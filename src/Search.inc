@@ -81,17 +81,20 @@ static void updateDockGS(UINavigationController *nav){
     [g place];
 }
 static void scheduleDockGS(UINavigationController *nav){
-    if(!nav || objc_getAssociatedObject(nav,&queuedDock))return;
+    if(!nav)return;
     GSUDockHost *existing=objc_getAssociatedObject(nav,&previousDock);
     if(existing && existing.adjusting)return;
-    objc_setAssociatedObject(nav,&queuedDock,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak UINavigationController *weakNav=nav;
-    dispatch_async(dispatch_get_main_queue(),^{
-        UINavigationController *n=weakNav;if(!n)return;
-        objc_setAssociatedObject(n,&queuedDock,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);updateDockGS(n);
-        id<UIViewControllerTransitionCoordinator> tx=n.transitionCoordinator;
-        [tx animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context){updateDockGS(weakNav);}];
-    });
+    updateDockGS(nav);
+    id<UIViewControllerTransitionCoordinator> tx=nav.transitionCoordinator;
+    if(tx && !objc_getAssociatedObject(nav,&queuedDock)){
+        objc_setAssociatedObject(nav,&queuedDock,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UINavigationController *weakNav=nav;
+        [tx animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context){
+            UINavigationController *n=weakNav;if(!n)return;
+            objc_setAssociatedObject(n,&queuedDock,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            updateDockGS(n);
+        }];
+    }
 }
 static void registerBarGS(UISearchBar *bar){
     GSField(bar.searchTextField);

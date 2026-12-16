@@ -131,23 +131,27 @@ public final class GSGlassPlatterView: UIView {
     // Like LiquidAlert, scrub just the live effect. Never fade the text or rim.
     private func updateFill() {
         let style = traitCollection.userInterfaceStyle
-        guard window != nil, style != fillStyle else { return }
+        let needsAnimator = transparency > 0 && transparency < 100
+        let animatorAlive = !needsAnimator || (animator != nil && animator?.state == .active)
+        guard window != nil, (style != fillStyle || !animatorAlive) else { return }
         fillStyle = style
-        animator?.stopAnimation(true)
-        animator = nil
-        let material: UIBlurEffect.Style = style == .dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
-        platter.effect = nil
-        guard transparency < 100 else { return }
-        let effect = UIBlurEffect(style: material)
-        guard transparency > 0 else { platter.effect = effect; return }
-        let a = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak target = self.platter] in
-            target?.effect = effect
+        UIView.performWithoutAnimation {
+            animator?.stopAnimation(true)
+            animator = nil
+            let material: UIBlurEffect.Style = style == .dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
+            platter.effect = nil
+            guard transparency < 100 else { return }
+            let effect = UIBlurEffect(style: material)
+            guard transparency > 0 else { platter.effect = effect; return }
+            let a = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak target = self.platter] in
+                target?.effect = effect
+            }
+            a.scrubsLinearly = true
+            a.startAnimation()
+            a.pauseAnimation()
+            a.fractionComplete = 1 - transparency / 100
+            animator = a
         }
-        a.scrubsLinearly = true
-        a.startAnimation()
-        a.pauseAnimation()
-        a.fractionComplete = 1 - transparency / 100
-        animator = a
     }
 
     private func updateEdges() {
