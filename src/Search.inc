@@ -97,7 +97,10 @@ static void registerBarGS(UISearchBar *bar){
     GSField(bar.searchTextField);
     if(dockRejectedGS(bar))return;
     GSUDockHost *g=dockHostGS(bar);
-    if(g){if(!g.adjusting)[g refresh];return;}
+    if(g){
+        if(!g.adjusting && (bar.superview!=g || !CGRectEqualToRect(bar.frame,g.bounds)))[g refresh];
+        return;
+    }
     if(!bar.window || !GSOn(@"Floating") || !GSOn(@"Search"))return;
     for(UIResponder *r=bar;r;r=r.nextResponder){
         if(![r isKindOfClass:UIViewController.class])continue;

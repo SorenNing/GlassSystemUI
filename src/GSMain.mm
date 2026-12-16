@@ -52,6 +52,7 @@ static void GSLog(NSString *mod,NSString *reason,NSString *detail){
 }
 @interface GSUBreakerState : NSObject
 @property(nonatomic) CFTimeInterval windowStart;
+@property(nonatomic) CFTimeInterval cooldownUntil;
 @property(nonatomic) NSUInteger count;
 @property(nonatomic) BOOL tripped;
 @end
@@ -61,14 +62,18 @@ static BOOL gsCircuitCheckGS(id target,const void *key,NSUInteger limit,CFTimeIn
     if(!target)return NO;
     GSUBreakerState *st=objc_getAssociatedObject(target,key);
     if(!st){st=[GSUBreakerState new];objc_setAssociatedObject(target,key,st,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
-    if(st.tripped)return NO;
     CFTimeInterval now=CACurrentMediaTime();
+    if(st.tripped){
+        if(now<st.cooldownUntil)return NO;
+        st.tripped=NO;st.windowStart=now;st.count=1;return YES;
+    }
     if(st.windowStart<=0 || (now-st.windowStart)>windowSec){
         st.windowStart=now;st.count=1;return YES;
     }
     st.count++;
     if(st.count>limit){
         st.tripped=YES;
+        st.cooldownUntil=now+2.0;
         GSLog(mod,@"circuit-break",[NSString stringWithFormat:@"cls=%@ count=%lu",NSStringFromClass([target class]),(unsigned long)st.count]);
         return NO;
     }

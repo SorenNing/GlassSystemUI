@@ -23,6 +23,9 @@ static BOOL gsSearchNamedBackgroundGS(UIView *v){
         if(gsSearchKindGS(v,name))return YES;
     return NO;
 }
+static BOOL gsSearchOuterBarBgGS(UIView *v){
+    return gsSearchKindGS(v,@"UISearchBarBackground") || gsSearchKindGS(v,@"_UISearchBarBackground");
+}
 @interface GSUSearchBgRecord : NSObject
 @property(nonatomic) CGFloat originalAlpha;
 @end
@@ -32,6 +35,8 @@ static BOOL gsSearchNamedBackgroundGS(UIView *v){
 @property(nonatomic,weak) UITextField *field;
 @property(nonatomic,weak) UIView *parent,*context;
 @property(nonatomic,weak) UIWindow *window;
+@property(nonatomic) CGRect lastBounds;
+@property(nonatomic) BOOL savedClips,changedClips;
 @property(nonatomic,strong) NSMapTable<UIView *,GSUSearchBgRecord *> *suppressed;
 - (void)restore;
 @end
@@ -43,17 +48,23 @@ static BOOL gsSearchNamedBackgroundGS(UIView *v){
         if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=r.originalAlpha;}];
     }
     [_suppressed removeAllObjects];
-    if(_field)GSPlatterRemove(_field);
+    if(_field){
+        if(_changedClips){_field.clipsToBounds=_savedClips;_changedClips=NO;}
+        GSPlatterRemove(_field);
+    }
 }
 - (void)dealloc {
     NSMapTable<UIView *,GSUSearchBgRecord *> *copy=[_suppressed copy];
-    UIView *f=_field;
+    UIView *f=_field;BOOL restoreClips=_changedClips,origClips=_savedClips;
     void (^cleanup)(void)=^{
         for(UIView *v in copy.keyEnumerator.allObjects){
             GSUSearchBgRecord *r=[copy objectForKey:v];
             if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=r.originalAlpha;}];
         }
-        if(f)GSPlatterRemove(f);
+        if(f){
+            if(restoreClips)f.clipsToBounds=origClips;
+            GSPlatterRemove(f);
+        }
     };
     if(NSThread.isMainThread)cleanup();
     else dispatch_async(dispatch_get_main_queue(),cleanup);
@@ -96,6 +107,17 @@ static void gsCollectSearchBgsGS(UIView *node,UITextField *field,BOOL library,NS
     if([node isKindOfClass:UIControl.class] || [node isKindOfClass:UILabel.class] || [node isKindOfClass:UITextView.class])return;
     for(UIView *s in node.subviews){if(*budget<=0)break;gsCollectSearchBgsGS(s,field,library,depth-1,budget,matches,seen);}
 }
+static void gsCollectOuterSearchBarBgsGS(UIView *bar,UITextField *field,NSHashTable<UIView *> *matches){
+    if(!bar || ![bar isKindOfClass:UISearchBar.class])return;
+    for(UIView *child in bar.subviews){
+        if(child==field || [field isDescendantOfView:child] || gsIsPlatterViewGS(child))continue;
+        if(gsSearchOuterBarBgGS(child)){[matches addObject:child];continue;}
+        for(UIView *sub in child.subviews){
+            if(sub==field || [field isDescendantOfView:sub] || gsIsPlatterViewGS(sub))continue;
+            if(gsSearchOuterBarBgGS(sub))[matches addObject:sub];
+        }
+    }
+}
 static UIView *gsLibraryHost(UIView *field){
     for(UIView *v=field;v;v=v.superview)
         if(gsSearchKindGS(v,@"SBHSearchBar") && [v.accessibilityIdentifier isEqual:@"dewey-search-bar"])return v;
@@ -113,9 +135,6 @@ static UITextField *gsLibraryField(UIView *v,NSInteger depth,NSInteger *budget){
     return nil;
 }
 static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *context,BOOL library){
-    if(!gsCircuitCheckGS(field,&gsSearchBreakerKey,60,1.0,library?@"search-lib":@"search")){
-        gsRestoreSearchFieldGS(field);return nil;
-    }
     GSUNativeSearchState *state=objc_getAssociatedObject(field,&fieldKey);
     if(state && (state.parent!=field.superview || state.window!=field.window || state.context!=context)){
         [state restore];state=nil;objc_setAssociatedObject(field,&fieldKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -124,6 +143,16 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
     NSMutableArray<NSString *> *seen=GSDiagOn()?[NSMutableArray array]:nil;
     NSInteger budget=128;
     for(UIView *s in field.subviews){if(budget<=0)break;gsCollectSearchBgsGS(s,field,library,5,&budget,matches,seen);}
+    if(!library && context)gsCollectOuterSearchBarBgsGS(context,field,matches);
+    BOOL needWrite=(state==nil) || !CGRectEqualToRect(state.lastBounds,field.bounds) || (objc_getAssociatedObject(field,&gsPlatterKey)==nil);
+    if(!needWrite){
+        for(UIView *v in matches)if(v.alpha>0.01){needWrite=YES;break;}
+    }
+    if(!needWrite && state.suppressed.count!=matches.count)needWrite=YES;
+    if(!needWrite)return state;
+    if(!gsCircuitCheckGS(field,&gsSearchBreakerKey,60,1.0,library?@"search-lib":@"search")){
+        return state;
+    }
     if(!state){
         state=[GSUNativeSearchState new];state.field=field;state.parent=field.superview;
         state.window=field.window;state.context=context;
@@ -139,8 +168,13 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         if(!r){r=[GSUSearchBgRecord new];r.originalAlpha=v.alpha>0.01?v.alpha:1.0;[state.suppressed setObject:r forKey:v];}
         if(v.alpha>0.01)[UIView performWithoutAnimation:^{v.alpha=0.0;}];
     }
+    if(!library && field.clipsToBounds){
+        if(!state.changedClips){state.savedClips=field.clipsToBounds;state.changedClips=YES;}
+        field.clipsToBounds=NO;
+    }
     CGFloat radius=MIN(field.bounds.size.height*0.5,24.0);
     GSPlatterApply(field,field.bounds,radius,25.0,85.0,68.0,55.0);
+    state.lastBounds=field.bounds;
     if(GSDiagOn()){
         GSLog(library?@"search-lib":@"search",@"platter-applied",
             [NSString stringWithFormat:@"fld=%@ bgs=%lu rect=%.0fx%.0f seen=[%@]",NSStringFromClass(field.class),(unsigned long)matches.count,field.bounds.size.width,field.bounds.size.height,[seen componentsJoinedByString:@","]]);

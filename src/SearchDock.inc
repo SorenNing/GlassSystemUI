@@ -32,6 +32,8 @@ static BOOL gsDockTargetGS(CGRect root,CGRect safe,CGRect tab,CGRect keyboard,CG
 @property(nonatomic) NSUInteger nativeIndex;
 @property(nonatomic) CGRect nativeFrame;
 @property(nonatomic) BOOL nativeMask,adjusting,stopped,scheduled,reserved,captured,rejected;
+@property(nonatomic) CFTimeInterval reclaimWindow;
+@property(nonatomic) NSUInteger reclaimCount;
 @property(nonatomic,strong) NSMutableArray<NSLayoutConstraint *> *nativeRules;
 @property(nonatomic,weak) UITableView *table;
 @property(nonatomic,strong) UIView *header;
@@ -160,12 +162,26 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
 }
 - (void)place {
     if(self.stopped || self.adjusting)return;
+    UISearchController *sc=self.controller;
+    // Never fight UIKit mid-transition (push/pop or search presentation/dismissal).
+    if(self.navigation.transitionCoordinator || sc.isBeingPresented || sc.isBeingDismissed)return;
+    UISearchBar *b=self.bar;UIView *root=[self hostRoot];
+    if(!b || !root || !root.window || (self.item && self.item.searchController!=sc)){[self stop];return;}
+    if(b.showsScopeBar || b.scopeButtonTitles.count>1){[self stop];return;}
+    // Detect tug-of-war: if UIKit keeps pulling the searchBar out of GSUDockHost,
+    // gracefully yield docking for this bar (keeps GlassPlatter surface stable).
+    if(self.captured && b.superview && b.superview!=self){
+        CFTimeInterval now=CACurrentMediaTime();
+        if(self.reclaimWindow<=0 || (now-self.reclaimWindow)>1.0){self.reclaimWindow=now;self.reclaimCount=1;}
+        else self.reclaimCount++;
+        if(self.reclaimCount>3){
+            GSLog(@"dock",@"system-reclaimed",[NSString stringWithFormat:@"bar=%@ parent=%@",NSStringFromClass(b.class),NSStringFromClass(b.superview.class)]);
+            self.rejected=YES;[self stop];return;
+        }
+    }
     if(!gsCircuitCheckGS(self,&gsDockBreakerKey,40,1.0,@"dock")){
         self.rejected=YES;[self stop];return;
     }
-    UISearchBar *b=self.bar;UIView *root=[self hostRoot];
-    if(!b || !root || !root.window || (self.item && self.item.searchController!=self.controller)){[self stop];return;}
-    if(b.showsScopeBar || b.scopeButtonTitles.count>1){[self stop];return;}
     self.adjusting=YES;
     UIWindow *w=root.window;
     CGRect safe=[w convertRect:UIEdgeInsetsInsetRect(w.bounds,w.safeAreaInsets) toView:root];
