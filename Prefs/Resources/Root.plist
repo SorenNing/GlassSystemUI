@@ -60,7 +60,7 @@
 			<key>key</key>
 			<string>Library</string>
 			<key>label</key>
-			<string>App资源库</string>
+			<string>App 资源库原位玻璃光边</string>
 			<key>defaults</key>
 			<string>com.ning.glasssystemui</string>
 			<key>default</key>
@@ -113,6 +113,8 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>分享</string>
+			<key>footerText</key>
+			<string>保留系统分享布局和动画。只为可识别的面板添加玻璃背景，无法确认边界时不修改。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -121,18 +123,6 @@
 			<string>Share</string>
 			<key>label</key>
 			<string>液态分享</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>key</key>
-			<string>Layout</string>
-			<key>label</key>
-			<string>悬浮布局与中心缩放</string>
 			<key>defaults</key>
 			<string>com.ning.glasssystemui</string>
 			<key>default</key>

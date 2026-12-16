@@ -1,65 +1,69 @@
-@interface GSUCard : UIPresentationController
-@property(nonatomic,strong) UIControl *outside;
+// 0.1.2: accent a bounded sheet only. No presentation interception, no masks,
+// no changes to item geometry, scrolling, selection, or service-owned layers.
+static char shareStateKey;
+@interface GSUShareSurface : UIView
+@property(nonatomic,weak) UIView *body;
+@property(nonatomic,strong) UIColor *savedColor;
+@property(nonatomic,strong) UIColor *listColor;
+@property(nonatomic,weak) UICollectionView *list;
+- (void)detach;
 @end
-@implementation GSUCard
-- (CGRect)frameOfPresentedViewInContainerView {
-    UIView *c=self.containerView;CGRect b=c.bounds;
-    CGFloat h=self.presentedViewController.preferredContentSize.height;
-    if(h<200)h=MAX(360,b.size.height*.50);
-    h=MIN(h,b.size.height-c.safeAreaInsets.top-20);
-    return CGRectMake(9,b.size.height-h-10,b.size.width-18,h);
-}
-- (void)closeCard {
-    UIViewController *v=self.presentedViewController;
-    if(v.modalInPresentation || v.presentedViewController || v.isBeingDismissed)return;
-    if([self.delegate respondsToSelector:@selector(presentationControllerShouldDismiss:)] && ![self.delegate presentationControllerShouldDismiss:self])return;
-    [v dismissViewControllerAnimated:YES completion:nil];
-}
-- (void)presentationTransitionWillBegin {
-    [super presentationTransitionWillBegin];
-    self.outside=[[UIControl alloc] initWithFrame:self.containerView.bounds];
-    self.outside.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-    [self.outside addTarget:self action:@selector(closeCard) forControlEvents:UIControlEventTouchUpInside];
-    [self.containerView insertSubview:self.outside atIndex:0];
-    UISwipeGestureRecognizer *pan=[[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(closeCard)];pan.direction=UISwipeGestureRecognizerDirectionDown;pan.cancelsTouchesInView=NO;
-    [self.presentedView addGestureRecognizer:pan];
-}
-- (void)containerViewWillLayoutSubviews {
-    [super containerViewWillLayoutSubviews];UIView *v=self.presentedView;
-    if(CGAffineTransformIsIdentity(v.transform))v.frame=self.frameOfPresentedViewInContainerView;
-    v.backgroundColor=UIColor.clearColor;v.clipsToBounds=YES;v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.cornerRadius=40;
-    GSGlass(v,v.bounds,40);
+@implementation GSUShareSurface
+- (void)detach {
+    if(self.body && [self.body.backgroundColor isEqual:UIColor.clearColor])self.body.backgroundColor=self.savedColor;
+    if(self.list && [self.list.backgroundColor isEqual:UIColor.clearColor])self.list.backgroundColor=self.listColor;
+    [self removeFromSuperview];
 }
 @end
-@interface GSUTransition : NSObject <UIViewControllerTransitioningDelegate,UIViewControllerAnimatedTransitioning>
-@property(nonatomic) BOOL opening;
-@end
-@implementation GSUTransition
-- (UIPresentationController *)presentationControllerForPresentedViewController:(UIViewController *)p presentingViewController:(UIViewController *)v sourceViewController:(UIViewController *)s {
-    return [[GSUCard alloc] initWithPresentedViewController:p presentingViewController:v];
+static BOOL boundedSheetGS(UIView *body){
+    UIWindow *w=body.window;
+    if(!w || body==w || !body.superview || [body isKindOfClass:UIScrollView.class])return NO;
+    CGRect b=[body convertRect:body.bounds toView:w];
+    CGFloat screenH=w.bounds.size.height;
+    return isfinite(b.size.height+b.size.width+b.origin.x+b.origin.y) && b.size.width>=270 &&
+        b.size.height>=170 && b.size.height<screenH*.85 &&
+        CGRectGetMinY(b)>=MAX(w.safeAreaInsets.top+20,screenH*.15) &&
+        fabs(CGRectGetMaxY(b)-CGRectGetMaxY(w.bounds))<=64 &&
+        fabs(b.size.height-body.bounds.size.height)<1;
 }
-- (id<UIViewControllerAnimatedTransitioning>)animationControllerForPresentedController:(UIViewController *)p presentingController:(UIViewController *)v sourceController:(UIViewController *)s {self.opening=YES;return self;}
-- (id<UIViewControllerAnimatedTransitioning>)animationControllerForDismissedController:(UIViewController *)v {self.opening=NO;return self;}
-- (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)ctx {return self.opening?.25:.20;}
-- (void)animateTransition:(id<UIViewControllerContextTransitioning>)ctx {
-    BOOL show=self.opening;
-    UIView *card=[ctx viewForKey:show?UITransitionContextToViewKey:UITransitionContextFromViewKey];
-    if(!card){[ctx completeTransition:NO];return;}
-    CGAffineTransform small=UIAccessibilityIsReduceMotionEnabled()?CGAffineTransformIdentity:CGAffineTransformMakeScale(.05,.05);
-    if(show){card.frame=[ctx finalFrameForViewController:[ctx viewControllerForKey:UITransitionContextToViewControllerKey]];[ctx.containerView addSubview:card];[ctx.containerView layoutIfNeeded];card.alpha=0;card.transform=small;}
-    [UIView animateWithDuration:[self transitionDuration:ctx] delay:0 options:show?UIViewAnimationOptionCurveEaseOut:UIViewAnimationOptionCurveEaseIn animations:^{
-        card.alpha=show?1:0;card.transform=show?CGAffineTransformIdentity:small;
-    } completion:^(__unused BOOL finished){
-        BOOL ok=!ctx.transitionWasCancelled;if(show!=ok)[card removeFromSuperview];
-        card.transform=CGAffineTransformIdentity;card.alpha=1;[ctx completeTransition:ok];
-    }];
+static UICollectionView *activityListGS(UIView *view,int depth,Class cell){
+    if(!view || !depth || view.hidden || [view isKindOfClass:GSUShareSurface.class])return nil;
+    if([view isKindOfClass:UICollectionView.class]){
+        UICollectionView *cv=(UICollectionView *)view;
+        for(UICollectionViewCell *v in cv.visibleCells)if([v isKindOfClass:cell])return cv;
+        return nil;
+    }
+    for(UIView *s in view.subviews){UICollectionView *cv=activityListGS(s,depth-1,cell);if(cv)return cv;}
+    return nil;
 }
-@end
-static char transKey;
-static void prepareGS(UIViewController *v){
-    if(![v isKindOfClass:UIActivityViewController.class] || !GSOn(@"Share") || !GSOn(@"Layout") || v.transitioningDelegate || v.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPad || UIDevice.currentDevice.userInterfaceIdiom!=UIUserInterfaceIdiomPhone)return;
-    UIModalPresentationStyle style=v.modalPresentationStyle;
-    if(style!=UIModalPresentationAutomatic && style!=UIModalPresentationPageSheet && style!=UIModalPresentationFormSheet)return;
-    GSUTransition *t=[GSUTransition new];objc_setAssociatedObject(v,&transKey,t,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    v.modalPresentationStyle=UIModalPresentationCustom;v.transitioningDelegate=t;
+static void shareHostGS(UIViewController *vc){
+    GSUShareSurface *base=objc_getAssociatedObject(vc,&shareStateKey);
+    UIView *body=vc.viewIfLoaded;
+    // Only render inside ShareSheet's actual content controller, which may run
+    // in the extension. Never decorate the presenting app's full-screen proxy.
+    if(!GSOn(@"Share") || !boundedSheetGS(body) || vc.isBeingDismissed ||
+       ![vc isKindOfClass:NSClassFromString(@"UIActivityContentViewController")]){
+        if(base){[base detach];objc_setAssociatedObject(vc,&shareStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}return;
+    }
+    UICollectionView *list=base.list;
+    if(!list || ![list isDescendantOfView:body])list=activityListGS(body,8,NSClassFromString(@"UIActivityActionCell"));
+    BOOL eligible=list && list!=body && list.window==body.window && !list.hidden &&
+        list.bounds.size.width>=body.bounds.size.width*.75;
+    if(base && (!eligible || base.body!=body || base.list!=list)){
+        [base detach];objc_setAssociatedObject(vc,&shareStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);base=nil;
+    }
+    if(!eligible)return;
+    if(!base){
+        base=[GSUShareSurface new];base.userInteractionEnabled=NO;base.accessibilityElementsHidden=YES;
+        base.body=body;base.savedColor=body.backgroundColor;base.list=list;base.listColor=list.backgroundColor;
+        objc_setAssociatedObject(vc,&shareStateKey,base,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if(body.subviews.firstObject!=base)[body insertSubview:base atIndex:0];
+    if(!CGRectEqualToRect(base.frame,body.bounds))base.frame=body.bounds;
+    CGFloat r=body.layer.cornerRadius;
+    if(r<1)r=body.superview.layer.cornerRadius;
+    if(GSGlass(base,base.bounds,MIN(40,MAX(r,16)))){
+        if(body.backgroundColor && ![body.backgroundColor isEqual:UIColor.clearColor])body.backgroundColor=UIColor.clearColor;
+        if(list.backgroundColor && ![list.backgroundColor isEqual:UIColor.clearColor])list.backgroundColor=UIColor.clearColor;
+    }
 }
