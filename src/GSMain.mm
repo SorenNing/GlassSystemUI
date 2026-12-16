@@ -32,7 +32,7 @@ static void GSLog(NSString *mod,NSString *reason,NSString *detail){
     if(!gsLogStamp)gsLogStamp=[NSMutableDictionary dictionary];
     NSString *dedupKey=[NSString stringWithFormat:@"%@|%@",mod ?: @"-",reason ?: @"-"];
     NSNumber *prev=gsLogStamp[dedupKey];
-    if(prev && (now-prev.doubleValue)<2.0)return;
+    if(prev && (now-prev.doubleValue)<1.5)return;
     gsLogStamp[dedupKey]=@(now);
     if(gsLogPending>=6)return;
     gsLogPending++;
@@ -49,9 +49,6 @@ static void GSLog(NSString *mod,NSString *reason,NSString *detail){
         [d synchronize];
         dispatch_async(dispatch_get_main_queue(),^{if(gsLogPending>0)gsLogPending--;});
     });
-}
-static BOOL gsEffectMatchesGS(UIVisualEffect *a,UIVisualEffect *b){
-    return a==b || (a && b && [a isEqual:b]);
 }
 @interface GSUBreakerState : NSObject
 @property(nonatomic) CFTimeInterval windowStart;
@@ -77,18 +74,13 @@ static BOOL gsCircuitCheckGS(id target,const void *key,NSUInteger limit,CFTimeIn
     }
     return YES;
 }
-static UIBlurEffect *gsNativeBlurEffectGS(void){
-    static UIBlurEffect *effect;static dispatch_once_t once;
-    dispatch_once(&once,^{effect=[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];});
-    return effect;
-}
 static UIView *ancestorGS(UIView *v,Class cls){
     for(;v;v=v.superview)if([v isKindOfClass:cls])return v;
     return nil;
 }
 static char gsPlatterKey;
-static UIView *GSSharePlatter(UIView *host,CGRect frame,CGFloat radius){
-    if(!host)return nil;
+static UIView *GSPlatterApply(UIView *host,CGRect frame,CGFloat radius,double transparency,double glow,double shade,double shadow){
+    if(!host || CGRectIsEmpty(frame) || !isfinite(frame.size.width) || !isfinite(frame.size.height))return nil;
     UIView *glass=objc_getAssociatedObject(host,&gsPlatterKey);
     if(!glass){
         glass=(__bridge_transfer UIView *)GSCreatePlatter();
@@ -102,8 +94,20 @@ static UIView *GSSharePlatter(UIView *host,CGRect frame,CGFloat radius){
         [host sendSubviewToBack:glass];
     }
     if(!CGRectEqualToRect(glass.frame,frame))glass.frame=frame;
-    GSConfigurePlatter((__bridge void *)glass,radius,0.12,0.55,0.22,0.20);
+    GSConfigurePlatter((__bridge void *)glass,radius,transparency,glow,shade,shadow);
     return glass;
+}
+static void GSPlatterRemove(UIView *host){
+    if(!host)return;
+    UIView *glass=objc_getAssociatedObject(host,&gsPlatterKey);
+    if(glass){
+        [glass removeFromSuperview];
+        objc_setAssociatedObject(host,&gsPlatterKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+static BOOL gsIsPlatterViewGS(UIView *v){
+    if(!v)return NO;
+    return [NSStringFromClass(v.class) containsString:@"GSGlassPlatterView"];
 }
 #include "Navigation.inc"
 #include "Search.inc"
@@ -208,7 +212,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.5 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         afterLayoutGS(UISearchTextField.class,@selector(layoutSubviews),^(id f){GSField(f);});
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});

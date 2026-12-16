@@ -14,12 +14,12 @@ for item in plistlib.loads((root/'Prefs/Resources/Root.plist').read_bytes())['it
         assert '@"' + item['key'] + '"' in src, item['key']
 
 for marker in [
-    'gsNativeBlurEffectGS',
-    'gsEffectMatchesGS',
+    'GSPlatterApply',
+    'GSPlatterRemove',
+    'backgroundEffects',
     'gsCircuitCheckGS',
     'GSLog(',
     'DiagnosticLogs',
-    'UIBlurEffectStyleSystemUltraThinMaterial',
     '_UIBarBackground',
     'PXCuratedLibraryOverlayButton',
     'SBHLibrarySearchController',
@@ -38,6 +38,7 @@ for marker in [
     'GSUCard',
     'GSUTransition',
     'gsShareCardFrameGS',
+    'shareDelegateSystemGS',
     'UIActivityViewController.class',
     'UIActivityContentViewController',
     '_UIActivityContentCollectionView',

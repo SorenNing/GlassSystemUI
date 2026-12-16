@@ -1,4 +1,4 @@
-// A layout-only host for the actual native bar. Never supplies material.
+// A layout-only host for the actual native bar. Never supplies extra material.
 static char gsDockLink,gsDockBreakerKey;
 static BOOL gsNear(CGFloat a,CGFloat b){return fabs(a-b)<.5;}
 // GS_DOCK_GEOMETRY_BEGIN
@@ -160,7 +160,7 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
 }
 - (void)place {
     if(self.stopped || self.adjusting)return;
-    if(!gsCircuitCheckGS(self,&gsDockBreakerKey,16,1.0,@"dock")){
+    if(!gsCircuitCheckGS(self,&gsDockBreakerKey,40,1.0,@"dock")){
         self.rejected=YES;[self stop];return;
     }
     UISearchBar *b=self.bar;UIView *root=[self hostRoot];
@@ -200,6 +200,7 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
     if(!CGRectEqualToRect(self.frame,target))self.frame=target;
     CGRect barRect=self.bounds;
     if(!CGRectEqualToRect(b.frame,barRect))b.frame=barRect;
+    if(b.alpha<0.95)b.alpha=1.0;
     if(root.subviews.lastObject!=self)[root bringSubviewToFront:self];
     if(!objc_getAssociatedObject(b.searchTextField,&gsDockSource)){
         objc_setAssociatedObject(b.searchTextField,&gsDockSource,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);

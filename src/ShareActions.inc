@@ -1,6 +1,6 @@
-// Optimized 0.1.0 local horizontal quick-actions row for ShareSheet:
-// transparent background (no opaque background slab),
-// compact height feedback to GSUCard, and native action dispatch.
+// Optimized 0.1.0 local horizontal quick-actions row for all ShareSheets:
+// transparent background, circular GlassPlatter buttons, compact height feedback,
+// compatible with iOS 17 UIActivityActionGroupCell & independent UICollectionView delegate.
 static char shareActionKey,shareExpandedKey,shareCompactHeightKey;
 static void shareNotifyCardLayoutGS(UIViewController *vc);
 static UIView *shareFindGS(UIView *v,Class cls,int depth){
@@ -29,26 +29,29 @@ static void shareActionsGS(UIViewController *vc){
     UIView *old=objc_getAssociatedObject(vc,&shareActionKey);
     UIViewController *owner=shareActivityOwnerGS(vc);
     if(!GSOn(@"Share") || !GSOn(@"Layout") || !root.window || UIAccessibilityIsVoiceOverRunning() ||
-       objc_getAssociatedObject(owner,&shareExpandedKey) || shareHasRemoteGS(root,5)){
+       objc_getAssociatedObject(owner,&shareExpandedKey)){
         shareActionsClearGS(vc);return;
     }
     Class actionCls=NSClassFromString(@"UIActivityActionCell");
     Class groupCls=NSClassFromString(@"UIActivityActionGroupCell");
     UIView *sample=shareFindGS(root,actionCls,8) ?: shareFindGS(root,groupCls,8);
     UICollectionView *cv=(UICollectionView *)ancestorGS(sample,UICollectionView.class);
-    if(!cv || !shareCollectionTargetGS(cv) || cv.delegate!=(id)vc || cv.dragging || cv.decelerating || root.bounds.size.width<300){
-        [old removeFromSuperview];return;
+    if(!cv || !shareCollectionTargetGS(cv) || !cv.delegate || cv.dragging || cv.decelerating || root.bounds.size.width<260){
+        [old removeFromSuperview];
+        if(GSDiagOn())GSLog(@"share",@"actions-skip",[NSString stringWithFormat:@"cv=%@ del=%d w=%.0f",cv?NSStringFromClass(cv.class):@"nil",cv.delegate!=nil,root.bounds.size.width]);
+        return;
     }
     NSMutableArray<NSIndexPath *> *paths=[NSMutableArray array];
     for(NSIndexPath *p in cv.indexPathsForVisibleItems){
         UICollectionViewCell *c=[cv cellForItemAtIndexPath:p];
+        if(!c || shareHasRemoteGS(c,4))continue;
         if((actionCls && [c isKindOfClass:actionCls]) || (groupCls && [c isKindOfClass:groupCls]))[paths addObject:p];
     }
     [paths sortUsingSelector:@selector(compare:)];
     if(!paths.count || [paths.firstObject item]!=0){[old removeFromSuperview];return;}
     UICollectionViewCell *firstCell=[cv cellForItemAtIndexPath:paths.firstObject];
     CGFloat y=CGRectGetMinY([firstCell convertRect:firstCell.bounds toView:root]);
-    if(y<100 || root.bounds.size.height-y<100){[old removeFromSuperview];return;}
+    if(y<90 || root.bounds.size.height-y<96){[old removeFromSuperview];return;}
     CGFloat rowH=110.0;
     CGRect frame=CGRectMake(0,y,root.bounds.size.width,rowH);
     CGFloat compactH=y+118.0;
@@ -63,7 +66,6 @@ static void shareActionsGS(UIViewController *vc){
     row.backgroundColor=UIColor.clearColor;
     NSInteger count=MIN(3,(NSInteger)paths.count);
     CGFloat w=frame.size.width/(count+1);
-    __weak UIViewController *weakVC=vc;
     __weak UIViewController *weakOwner=owner;
     __weak UICollectionView *list=cv;
     __weak UIView *weakRow=row;
@@ -76,10 +78,11 @@ static void shareActionsGS(UIViewController *vc){
         if(!icon || !name.length || (p && !cell.userInteractionEnabled))return;
         __weak UICollectionViewCell *original=cell;
         UIAction *tap=[UIAction actionWithHandler:^(__unused UIAction *sender){
-            UICollectionView *l=list;UIViewController *host=weakVC;UIViewController *top=weakOwner;
-            if(!host || !top)return;
+            UICollectionView *l=list;UIViewController *top=weakOwner;
+            if(!top)return;
             UICollectionViewCell *live=p?[l cellForItemAtIndexPath:p]:nil;
-            if(!p || !live || live!=original || l.delegate!=(id)host || !live.userInteractionEnabled || ![[(UILabel *)shareFindGS(live,UILabel.class,6) text] isEqual:name]){
+            id<UICollectionViewDelegate> del=l.delegate;
+            if(!p || !live || live!=original || !del || !live.userInteractionEnabled || ![[(UILabel *)shareFindGS(live,UILabel.class,6) text] isEqual:name]){
                 objc_setAssociatedObject(top,&shareExpandedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(top,&shareCompactHeightKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [weakRow removeFromSuperview];
@@ -87,13 +90,13 @@ static void shareActionsGS(UIViewController *vc){
                 GSLog(@"share",@"expanded",@"user-tapped-more");
                 return;
             }
-            if([l.delegate respondsToSelector:@selector(collectionView:shouldSelectItemAtIndexPath:)] && ![l.delegate collectionView:l shouldSelectItemAtIndexPath:p])return;
-            if([l.delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)])[l.delegate collectionView:l didSelectItemAtIndexPath:p];
+            if([del respondsToSelector:@selector(collectionView:shouldSelectItemAtIndexPath:)] && ![del collectionView:l shouldSelectItemAtIndexPath:p])return;
+            if([del respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)])[del collectionView:l didSelectItemAtIndexPath:p];
         }];
         UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom primaryAction:tap];
         b.frame=CGRectMake(i*w,2,w,104);b.accessibilityLabel=name;
         CGFloat d=MIN(60,w-12);
-        GSSharePlatter(b,CGRectMake((w-d)/2,3,d,d),d/2);
+        GSPlatterApply(b,CGRectMake((w-d)/2,3,d,d),d/2,24.0,85.0,68.0,55.0);
         UIImageView *img=[[UIImageView alloc] initWithImage:icon];
         img.frame=CGRectMake(w/2-13,d/2-10,26,26);
         img.contentMode=UIViewContentModeScaleAspectFit;img.tintColor=UIColor.labelColor;

@@ -25,7 +25,7 @@ static UISearchBar *candidateBarGS(UINavigationController *nav,UIViewController 
     NSHashTable<UISearchBar *> *bars=objc_getAssociatedObject(nav,&candidateKey);
     UISearchBar *found=nil;
     for(UISearchBar *b in bars){
-        if(!b.window || b.hidden || b.alpha<.02 || b.window!=nav.view.window || b.bounds.size.width<160)continue;
+        if(!b.window || b.window!=nav.view.window || b.bounds.size.width<160)continue;
         if(![b isDescendantOfView:owner.viewIfLoaded] && ![b isDescendantOfView:nav.navigationBar])continue;
         if(found && found!=b)return nil;found=b;
     }
@@ -44,10 +44,24 @@ static void updateDockGS(UINavigationController *nav){
     if(g && (g.stopped || !valid || g.owner!=vc || (g.item && (g.item!=item || g.controller!=sc)))){
         [g stop];objc_setAssociatedObject(nav,&previousDock,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);g=nil;
     }
-    if(!valid)return;
+    if(!valid){
+        if(GSDiagOn() && sc)GSLog(@"dock",@"skip-invalid",[NSString stringWithFormat:@"vc=%@ keepTop=%d",NSStringFromClass(vc.class),keepTop(vc)]);
+        return;
+    }
     if(g){[g place];return;}
     UISearchBar *b=sc.searchBar ?: candidateBarGS(nav,vc);
-    if(!b || dockRejectedGS(b) || !b.window || b.window!=nav.view.window || b.showsScopeBar || b.scopeButtonTitles.count>1 || b.bounds.size.width<160 || b.hidden)return;
+    if(!b || dockRejectedGS(b)){
+        if(GSDiagOn() && sc)GSLog(@"dock",@"skip-no-bar",[NSString stringWithFormat:@"rej=%d",b?dockRejectedGS(b):0]);
+        return;
+    }
+    if(b.showsScopeBar || b.scopeButtonTitles.count>1){
+        GSLog(@"dock",@"skip-scope",NSStringFromClass(b.class));
+        return;
+    }
+    if(!sc && (!b.window || b.window!=nav.view.window || b.bounds.size.width<160 || b.hidden)){
+        GSLog(@"dock",@"skip-bare-hidden",[NSString stringWithFormat:@"cls=%@ w=%.0f h=%d",NSStringFromClass(b.class),b.bounds.size.width,b.hidden]);
+        return;
+    }
     if(!sc && ![b isDescendantOfView:nav.navigationBar]){
         UITableView *table=(UITableView *)ancestorGS(b,UITableView.class);UIView *head=table.tableHeaderView;
         if(!head || !(head==b || ([b isDescendantOfView:head] && head.bounds.size.height<=b.bounds.size.height+24)))return;

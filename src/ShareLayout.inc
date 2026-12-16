@@ -1,5 +1,5 @@
-// Share sheet hierarchy classification: excludes remote/CALayerHost views while
-// allowing safe in-place native UIVisualEffectView blur replacement.
+// Share sheet hierarchy classification: isolates remote/CALayerHost views
+// without falsely disabling local action rows when a preview contains a remote host.
 static BOOL shareKindGS(id obj,NSString *name){
     Class cls=NSClassFromString(name);return cls && [obj isKindOfClass:cls];
 }
@@ -19,7 +19,7 @@ static BOOL shareHasRemoteGS(UIView *v,NSInteger depth){
     return NO;
 }
 static BOOL sharePureEffectGS(UIVisualEffectView *vev){
-    if(!vev || vev.hidden || vev.alpha<.02)return NO;
+    if(!vev || vev.hidden || vev.alpha<.02 || gsIsPlatterViewGS(vev.superview))return NO;
     if(![vev.effect isKindOfClass:UIBlurEffect.class])return NO;
     if(shareHasRemoteGS(vev,4))return NO;
     return YES;
@@ -29,4 +29,9 @@ static BOOL shareCellTargetGS(UIView *view){
 }
 static BOOL shareCollectionTargetGS(UIView *view){
     return shareKindGS(view,@"_UIActivityContentCollectionView") || [view isKindOfClass:UICollectionView.class];
+}
+static BOOL shareDelegateSystemGS(id delegate){
+    if(!delegate)return YES;
+    NSString *cls=NSStringFromClass([delegate class]);
+    return [cls hasPrefix:@"_"] || [cls hasPrefix:@"UI"] || [cls hasPrefix:@"SH"] || [cls hasPrefix:@"PU"];
 }

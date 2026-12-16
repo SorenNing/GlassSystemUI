@@ -1,5 +1,6 @@
-// Existing native material only. No replacement view, hidden background, or
-// guessed MTMaterialView recipe. Public blur is not the GlassPlatter renderer.
+// Search & App Library: suppress native solid/_UISearchBarSearchFieldBackgroundView
+// or MTMaterialView field background (alpha=0, reversible) and replace in-place
+// with a single capsule GlassPlatter. Never touches the 430x147 App Library feather bar.
 static char fieldKey,gsLibraryKey,gsDockSource,gsSearchBreakerKey;
 static void GSField(UITextField *field);
 // GS_SEARCH_GEOMETRY_BEGIN
@@ -7,11 +8,11 @@ static BOOL gsSearchFiniteGS(CGRect r){
     return isfinite(r.origin.x) && isfinite(r.origin.y) && isfinite(r.size.width) && isfinite(r.size.height) && r.size.width>0 && r.size.height>0;
 }
 static BOOL gsSearchFieldRectGS(CGRect r,CGRect field){
-    // Matches Settings field backgrounds (+6.33pt Y) and App Library field
-    // material (-3.67pt X, +2.67pt Y), while rejecting the 430x147 feather bar.
-    return gsSearchFiniteGS(r) && gsSearchFiniteGS(field) &&
-        fabs(r.size.width-field.size.width)<=4 && fabs(r.size.height-field.size.height)<=4 &&
-        fabs(CGRectGetMidX(r)-CGRectGetMidX(field))<=8 && fabs(CGRectGetMidY(r)-CGRectGetMidY(field))<=10;
+    if(!gsSearchFiniteGS(r) || !gsSearchFiniteGS(field))return NO;
+    BOOL widthOk=fabs(r.size.width-field.size.width)<=6;
+    BOOL heightOk=fabs(r.size.height-field.size.height)<=6 || (r.size.height>=18 && r.size.height<=field.size.height+6);
+    BOOL centerOk=fabs(CGRectGetMidX(r)-CGRectGetMidX(field))<=8 && fabs(CGRectGetMidY(r)-CGRectGetMidY(field))<=12;
+    return widthOk && heightOk && centerOk;
 }
 // GS_SEARCH_GEOMETRY_END
 static BOOL gsSearchKindGS(id object,NSString *name){
@@ -22,46 +23,37 @@ static BOOL gsSearchNamedBackgroundGS(UIView *v){
         if(gsSearchKindGS(v,name))return YES;
     return NO;
 }
-static BOOL gsSearchPureBackgroundGS(UIView *v,NSInteger depth,NSInteger *budget){
-    if(!v || --*budget<0 || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] || [v isKindOfClass:UITextView.class] || v.isAccessibilityElement)return NO;
-    BOOL known=gsSearchNamedBackgroundGS(v) || [v isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(v,@"MTMaterialView") || v.class==UIView.class;
-    for(NSString *name in @[@"_UIVisualEffectBackdropView",@"_UIVisualEffectContentView",@"_UIVisualEffectSubview",@"MTMaterialLayerView",@"_MTBackdropView",@"_MTContentView"])
-        if(gsSearchKindGS(v,name))known=YES;
-    if(!known || (depth<=0 && v.subviews.count))return NO;
-    for(UIView *child in v.subviews)if(!gsSearchPureBackgroundGS(child,depth-1,budget))return NO;
-    return YES;
-}
-@interface GSUNativeSearchEffect : NSObject
-@property(nonatomic,strong) UIVisualEffect *original,*applied;
+@interface GSUSearchBgRecord : NSObject
+@property(nonatomic) CGFloat originalAlpha;
 @end
-@implementation GSUNativeSearchEffect
+@implementation GSUSearchBgRecord
 @end
 @interface GSUNativeSearchState : NSObject
 @property(nonatomic,weak) UITextField *field;
 @property(nonatomic,weak) UIView *parent,*context;
 @property(nonatomic,weak) UIWindow *window;
-@property(nonatomic,strong) NSMapTable<UIVisualEffectView *,GSUNativeSearchEffect *> *effects;
+@property(nonatomic,strong) NSMapTable<UIView *,GSUSearchBgRecord *> *suppressed;
 - (void)restore;
 @end
 @implementation GSUNativeSearchState
-- (instancetype)init {if((self=[super init]))_effects=[NSMapTable weakToStrongObjectsMapTable];return self;}
+- (instancetype)init {if((self=[super init]))_suppressed=[NSMapTable weakToStrongObjectsMapTable];return self;}
 - (void)restore {
-    for(UIVisualEffectView *v in _effects.keyEnumerator.allObjects){
-        GSUNativeSearchEffect *s=[_effects objectForKey:v];
-        if(gsEffectMatchesGS(v.effect,s.applied) && !gsEffectMatchesGS(v.effect,s.original))
-            [UIView performWithoutAnimation:^{v.effect=s.original;}];
+    for(UIView *v in _suppressed.keyEnumerator.allObjects){
+        GSUSearchBgRecord *r=[_suppressed objectForKey:v];
+        if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=r.originalAlpha;}];
     }
-    [_effects removeAllObjects];
+    [_suppressed removeAllObjects];
+    if(_field)GSPlatterRemove(_field);
 }
 - (void)dealloc {
-    if(!_effects.count)return;
-    NSMapTable<UIVisualEffectView *,GSUNativeSearchEffect *> *copy=[_effects copy];
+    NSMapTable<UIView *,GSUSearchBgRecord *> *copy=[_suppressed copy];
+    UIView *f=_field;
     void (^cleanup)(void)=^{
-        for(UIVisualEffectView *v in copy.keyEnumerator.allObjects){
-            GSUNativeSearchEffect *s=[copy objectForKey:v];
-            if(gsEffectMatchesGS(v.effect,s.applied) && !gsEffectMatchesGS(v.effect,s.original))
-                [UIView performWithoutAnimation:^{v.effect=s.original;}];
+        for(UIView *v in copy.keyEnumerator.allObjects){
+            GSUSearchBgRecord *r=[copy objectForKey:v];
+            if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=r.originalAlpha;}];
         }
+        if(f)GSPlatterRemove(f);
     };
     if(NSThread.isMainThread)cleanup();
     else dispatch_async(dispatch_get_main_queue(),cleanup);
@@ -73,29 +65,36 @@ static NSHashTable<UITextField *> *gsSearchFieldsGS(void){
     return fields;
 }
 static void gsRestoreSearchFieldGS(UITextField *field){
-    GSUNativeSearchState *state=objc_getAssociatedObject(field,&fieldKey);if(!state)return;
-    if(objc_getAssociatedObject(state.context,&gsLibraryKey)==state)objc_setAssociatedObject(state.context,&gsLibraryKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [state restore];objc_setAssociatedObject(field,&fieldKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    GSUNativeSearchState *state=objc_getAssociatedObject(field,&fieldKey);
+    if(state){
+        if(objc_getAssociatedObject(state.context,&gsLibraryKey)==state)
+            objc_setAssociatedObject(state.context,&gsLibraryKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [state restore];
+        objc_setAssociatedObject(field,&fieldKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }else if(field){
+        GSPlatterRemove(field);
+    }
 }
 static void gsTrackSearchFieldGS(UITextField *field){
     NSHashTable<UITextField *> *fields=gsSearchFieldsGS();
     if(field && ![fields containsObject:field])[fields addObject:field];
 }
-static void gsCollectSearchEffectsGS(UIView *node,UITextField *field,BOOL library,BOOL fieldBranch,UIView *materialRoot,NSInteger depth,NSInteger *budget,NSHashTable<UIVisualEffectView *> *matches,NSMutableArray<NSString *> *seen){
-    if(!node || depth<0 || --*budget<0 || node==field || node==field.leftView || node==field.rightView || [field isDescendantOfView:node] || node.hidden || node.alpha<.02)return;
+static void gsCollectSearchBgsGS(UIView *node,UITextField *field,BOOL library,NSInteger depth,NSInteger *budget,NSHashTable<UIView *> *matches,NSMutableArray<NSString *> *seen){
+    if(!node || depth<0 || --*budget<0 || node==field || node==field.leftView || node==field.rightView || [field isDescendantOfView:node] || gsIsPlatterViewGS(node))return;
     BOOL same=gsSearchFieldRectGS([node convertRect:node.bounds toView:field],field.bounds);
-    if(seen && same && seen.count<8){
-        [seen addObject:[NSString stringWithFormat:@"%@(%.0fx%.0f)",NSStringFromClass(node.class),node.bounds.size.width,node.bounds.size.height]];
+    BOOL isTarget=NO;
+    if(library){
+        isTarget=same && [node isDescendantOfView:field] && (gsSearchKindGS(node,@"MTMaterialView") || [node isKindOfClass:UIVisualEffectView.class]);
+    }else{
+        isTarget=same && (gsSearchNamedBackgroundGS(node) || [node isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(node,@"MTMaterialView"));
     }
-    if(gsSearchNamedBackgroundGS(node) && same)fieldBranch=YES;
-    if(gsSearchKindGS(node,@"MTMaterialView") && same && [node isDescendantOfView:field])materialRoot=node;
-    if(same && [node isKindOfClass:UIVisualEffectView.class] && (library?materialRoot!=nil:fieldBranch)){
-        NSInteger pureBudget=32;
-        UIVisualEffectView *effect=(UIVisualEffectView *)node;
-        if([effect.effect isKindOfClass:UIBlurEffect.class] && gsSearchPureBackgroundGS(node,6,&pureBudget))[matches addObject:effect];
+    if(isTarget){
+        [matches addObject:node];
+        if(seen && seen.count<6)[seen addObject:[NSString stringWithFormat:@"%@(%.0fx%.0f)",NSStringFromClass(node.class),node.bounds.size.width,node.bounds.size.height]];
+        return;
     }
     if([node isKindOfClass:UIControl.class] || [node isKindOfClass:UILabel.class] || [node isKindOfClass:UITextView.class])return;
-    for(UIView *s in node.subviews){if(*budget<=0)break;gsCollectSearchEffectsGS(s,field,library,fieldBranch,materialRoot,depth-1,budget,matches,seen);}
+    for(UIView *s in node.subviews){if(*budget<=0)break;gsCollectSearchBgsGS(s,field,library,depth-1,budget,matches,seen);}
 }
 static UIView *gsLibraryHost(UIView *field){
     for(UIView *v=field;v;v=v.superview)
@@ -114,47 +113,37 @@ static UITextField *gsLibraryField(UIView *v,NSInteger depth,NSInteger *budget){
     return nil;
 }
 static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *context,BOOL library){
-    if(!gsCircuitCheckGS(field,&gsSearchBreakerKey,24,1.0,library?@"search-lib":@"search")){
+    if(!gsCircuitCheckGS(field,&gsSearchBreakerKey,60,1.0,library?@"search-lib":@"search")){
         gsRestoreSearchFieldGS(field);return nil;
     }
     GSUNativeSearchState *state=objc_getAssociatedObject(field,&fieldKey);
     if(state && (state.parent!=field.superview || state.window!=field.window || state.context!=context)){
         [state restore];state=nil;objc_setAssociatedObject(field,&fieldKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    NSHashTable<UIVisualEffectView *> *matches=[NSHashTable weakObjectsHashTable];
+    NSHashTable<UIView *> *matches=[NSHashTable weakObjectsHashTable];
     NSMutableArray<NSString *> *seen=GSDiagOn()?[NSMutableArray array]:nil;
     NSInteger budget=128;
-    for(UIView *s in field.subviews){if(budget<=0)break;gsCollectSearchEffectsGS(s,field,library,NO,nil,6,&budget,matches,seen);}
-    if(!library && context && context!=field && ![context isKindOfClass:UIWindow.class]){
-        for(UIView *s in context.subviews){if(budget<=0)break;gsCollectSearchEffectsGS(s,field,NO,NO,nil,4,&budget,matches,seen);}
-    }
-    if(GSDiagOn()){
-        GSLog(library?@"search-lib":@"search",matches.count?@"applied":@"no-vev-blur",
-            [NSString stringWithFormat:@"fld=%@ hits=%lu seen=[%@]",NSStringFromClass(field.class),(unsigned long)matches.count,[seen componentsJoinedByString:@","]]);
-    }
-    if(!matches.count){
-        if(state)gsRestoreSearchFieldGS(field);
-        return nil;
-    }
+    for(UIView *s in field.subviews){if(budget<=0)break;gsCollectSearchBgsGS(s,field,library,5,&budget,matches,seen);}
     if(!state){
         state=[GSUNativeSearchState new];state.field=field;state.parent=field.superview;
         state.window=field.window;state.context=context;
         objc_setAssociatedObject(field,&fieldKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    for(UIVisualEffectView *v in state.effects.keyEnumerator.allObjects)if(![matches containsObject:v]){
-        GSUNativeSearchEffect *s=[state.effects objectForKey:v];
-        if(gsEffectMatchesGS(v.effect,s.applied) && !gsEffectMatchesGS(v.effect,s.original))
-            [UIView performWithoutAnimation:^{v.effect=s.original;}];
-        [state.effects removeObjectForKey:v];
+    for(UIView *v in state.suppressed.keyEnumerator.allObjects)if(![matches containsObject:v]){
+        GSUSearchBgRecord *r=[state.suppressed objectForKey:v];
+        if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=r.originalAlpha;}];
+        [state.suppressed removeObjectForKey:v];
     }
-    for(UIVisualEffectView *v in matches){
-        GSUNativeSearchEffect *s=[state.effects objectForKey:v];
-        if(s && gsEffectMatchesGS(v.effect,s.applied))continue;
-        if(!s){s=[GSUNativeSearchEffect new];[state.effects setObject:s forKey:v];}
-        s.original=v.effect;
-        UIBlurEffect *replacement=gsNativeBlurEffectGS();
-        if(!gsEffectMatchesGS(v.effect,replacement))[UIView performWithoutAnimation:^{v.effect=replacement;}];
-        s.applied=v.effect;
+    for(UIView *v in matches){
+        GSUSearchBgRecord *r=[state.suppressed objectForKey:v];
+        if(!r){r=[GSUSearchBgRecord new];r.originalAlpha=v.alpha>0.01?v.alpha:1.0;[state.suppressed setObject:r forKey:v];}
+        if(v.alpha>0.01)[UIView performWithoutAnimation:^{v.alpha=0.0;}];
+    }
+    CGFloat radius=MIN(field.bounds.size.height*0.5,24.0);
+    GSPlatterApply(field,field.bounds,radius,25.0,85.0,68.0,55.0);
+    if(GSDiagOn()){
+        GSLog(library?@"search-lib":@"search",@"platter-applied",
+            [NSString stringWithFormat:@"fld=%@ bgs=%lu rect=%.0fx%.0f seen=[%@]",NSStringFromClass(field.class),(unsigned long)matches.count,field.bounds.size.width,field.bounds.size.height,[seen componentsJoinedByString:@","]]);
     }
     return state;
 }

@@ -10,7 +10,6 @@ static void shareRestoreOwnerGS(id owner);
 @interface GSUShareMaterial : NSObject
 @property(nonatomic,weak) UIVisualEffectView *view;
 @property(nonatomic,strong) UIVisualEffect *original;
-@property(nonatomic,strong) UIVisualEffect *applied;
 @property(nonatomic) BOOL seen;
 @end
 @implementation GSUShareMaterial
@@ -35,12 +34,12 @@ static NSHashTable<id> *shareOwnersGS(void){
 }
 static void releaseShareMaterialGS(GSUShareMaterial *m){
     UIVisualEffectView *v=m.view;
-    if(v && gsEffectMatchesGS(v.effect,m.applied) && !gsEffectMatchesGS(v.effect,m.original)){
+    if(v && !v.effect && m.original){
         [UIView performWithoutAnimation:^{v.effect=m.original;}];
     }
     if(v && objc_getAssociatedObject(v,&shareMatKey)==m)
         objc_setAssociatedObject(v,&shareMatKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    m.view=nil;m.original=nil;m.applied=nil;
+    m.view=nil;m.original=nil;
 }
 static void shareRestoreOwnerGS(id owner){
     if(!owner)return;
@@ -50,7 +49,7 @@ static void shareRestoreOwnerGS(id owner){
     objc_setAssociatedObject(owner,&shareStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static void shareScanEffectsGS(UIView *view,GSUShareState *state,NSInteger depth,NSUInteger *hits){
-    if(!view || depth<=0 || view.hidden || view.alpha<.02 || shareRemoteViewGS(view))return;
+    if(!view || depth<=0 || view.hidden || view.alpha<.02 || shareRemoteViewGS(view) || gsIsPlatterViewGS(view))return;
     if([view isKindOfClass:UIVisualEffectView.class]){
         UIVisualEffectView *vev=(UIVisualEffectView *)view;
         if(sharePureEffectGS(vev)){
@@ -59,16 +58,12 @@ static void shareScanEffectsGS(UIView *view,GSUShareState *state,NSInteger depth
                 m=[GSUShareMaterial new];m.view=vev;m.original=vev.effect;
                 objc_setAssociatedObject(vev,&shareMatKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [state.materials addObject:m];
-            }else if(!gsEffectMatchesGS(vev.effect,m.applied)){
+            }else if(vev.effect){
                 m.original=vev.effect;
             }
             m.seen=YES;
             if(hits)(*hits)++;
-            if(!gsEffectMatchesGS(vev.effect,m.applied)){
-                UIBlurEffect *rep=gsNativeBlurEffectGS();
-                if(!gsEffectMatchesGS(vev.effect,rep))[UIView performWithoutAnimation:^{vev.effect=rep;}];
-                m.applied=vev.effect;
-            }
+            if(vev.effect)[UIView performWithoutAnimation:^{vev.effect=nil;}];
         }
         return;
     }
@@ -78,7 +73,7 @@ static void shareScanEffectsGS(UIView *view,GSUShareState *state,NSInteger depth
 static void shareApplyTreeGS(UIView *root,id owner){
     if(!root || !owner)return;
     if(!GSOn(@"Share") || !root.window){shareRestoreOwnerGS(owner);return;}
-    if(!gsCircuitCheckGS(owner,&shareBreakerKey,24,1.0,@"share")){shareRestoreOwnerGS(owner);return;}
+    if(!gsCircuitCheckGS(owner,&shareBreakerKey,90,1.0,@"share")){shareRestoreOwnerGS(owner);return;}
     NSHashTable *owners=shareOwnersGS();
     if(![owners containsObject:owner])[owners addObject:owner];
     GSUShareState *state=objc_getAssociatedObject(owner,&shareStateKey);
@@ -97,7 +92,7 @@ static void shareApplyTreeGS(UIView *root,id owner){
     state.materials=kept;
     if(!kept.count)objc_setAssociatedObject(owner,&shareStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if(GSDiagOn()){
-        GSLog(@"share",hits?@"material-applied":@"no-blur",
+        GSLog(@"share",hits?@"inner-blur-cleared":@"no-inner-blur",
             [NSString stringWithFormat:@"owner=%@ hits=%lu",NSStringFromClass([owner class]),(unsigned long)hits]);
     }
 }
@@ -145,7 +140,7 @@ static void shareApplyTreeGS(UIView *root,id owner){
     v.clipsToBounds=YES;
     v.layer.cornerCurve=kCACornerCurveContinuous;
     v.layer.cornerRadius=38.0;
-    GSSharePlatter(v,v.bounds,38.0);
+    GSPlatterApply(v,v.bounds,38.0,22.0,85.0,70.0,75.0);
     shareApplyTreeGS(v,self.presentedViewController);
 }
 @end
@@ -199,14 +194,27 @@ static void shareNotifyCardLayoutGS(UIViewController *vc){
 @end
 
 static void prepareShareGS(UIViewController *v){
-    if(![v isKindOfClass:UIActivityViewController.class] || !GSOn(@"Share") || !GSOn(@"Layout") || v.transitioningDelegate || v.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPad || UIDevice.currentDevice.userInterfaceIdiom!=UIUserInterfaceIdiomPhone)return;
+    if(![v isKindOfClass:UIActivityViewController.class])return;
+    if(!GSOn(@"Share") || !GSOn(@"Layout") || v.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPad || UIDevice.currentDevice.userInterfaceIdiom!=UIUserInterfaceIdiomPhone){
+        GSLog(@"share",@"card-skip-gate",[NSString stringWithFormat:@"cls=%@",NSStringFromClass(v.class)]);
+        return;
+    }
+    if([v.transitioningDelegate isKindOfClass:GSUTransition.class])return;
+    if(v.transitioningDelegate && !shareDelegateSystemGS(v.transitioningDelegate)){
+        GSLog(@"share",@"card-skip-del",[NSString stringWithFormat:@"cls=%@ del=%@",NSStringFromClass(v.class),NSStringFromClass([v.transitioningDelegate class])]);
+        return;
+    }
     UIModalPresentationStyle style=v.modalPresentationStyle;
-    if(style!=UIModalPresentationAutomatic && style!=UIModalPresentationPageSheet && style!=UIModalPresentationFormSheet)return;
+    BOOL styleOk=(style==UIModalPresentationAutomatic || style==UIModalPresentationPageSheet || style==UIModalPresentationFormSheet || style==UIModalPresentationPopover || (style==UIModalPresentationCustom && shareDelegateSystemGS(v.transitioningDelegate)));
+    if(!styleOk){
+        GSLog(@"share",@"card-skip-style",[NSString stringWithFormat:@"cls=%@ style=%ld",NSStringFromClass(v.class),(long)style]);
+        return;
+    }
     GSUTransition *t=[GSUTransition new];
     objc_setAssociatedObject(v,&shareTransKey,t,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     v.modalPresentationStyle=UIModalPresentationCustom;
     v.transitioningDelegate=t;
-    GSLog(@"share",@"card-prepared",[NSString stringWithFormat:@"cls=%@",NSStringFromClass(v.class)]);
+    GSLog(@"share",@"card-prepared",[NSString stringWithFormat:@"cls=%@ oldStyle=%ld",NSStringFromClass(v.class),(long)style]);
 }
 static void shareActivityGS(UIViewController *vc){
     if(!vc)return;
