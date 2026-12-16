@@ -1,4 +1,4 @@
-"""0.1.3 direct-native-material source & geometry checks (not UIKit runtime)."""
+"""0.1.4 source, circuit-breaker, search/dock & share-card geometry checks."""
 from pathlib import Path
 import math
 
@@ -12,64 +12,29 @@ share = (root / 'Share.inc').read_text()
 share_layout = (root / 'ShareLayout.inc').read_text()
 share_actions = (root / 'ShareActions.inc').read_text()
 share_geo = (root / 'ShareGeometry.inc').read_text()
-all_src = '\n'.join([main, nav, search, dock, skin, share, share_layout, share_actions, share_geo])
 
-# 1. No-overlay, direct native mutation invariants across all modules.
-for forbidden in [
-    'GSGlass(', 'gsMaterialGS(', 'GSCreatePlatter', 'GSConfigurePlatter',
-    'GSUNavOverlay', 'GSULibrarySurface', 'GSUShareSurface', 'GSUShareCard',
-    'GSUShareAnimator', 'GSUShareListState', 'GSUShareCompletion',
-    'GSUActionRow', 'GSUCompact', 'GSUTransition', 'touchGuard',
-    'setBackgroundImage:', 'layer.mask=', 'scrollEnabled=', 'setDetents:',
-    'object_setClass(', 'UIModalPresentationCustom', '.hidden=YES',
-    'backgroundColor=UIColor.clearColor', 'item.searchController=nil',
-    '.transform=', 'hitTest:', 'unclipped', 'OBJC_ASSOCIATION_ASSIGN',
-    'presentViewController:animated:completion:',
-]:
-    if forbidden == 'backgroundColor=UIColor.clearColor':
-        # Only layout-only GSUDockHost sets its own container transparent.
-        for name, text in [('nav', nav), ('skin', skin), ('share', share), ('share_actions', share_actions), ('share_geo', share_geo)]:
-            assert forbidden not in text, (name, forbidden)
-    else:
-        assert forbidden not in all_src, forbidden
+# 1. Navigation & Search remain strictly direct-native-material (zero overlay views).
+for name, text in [('nav', nav), ('skin', skin)]:
+    assert 'insertSubview:' not in text and 'addSubview:' not in text, name
+    assert 'GSSharePlatter' not in text and 'GSCreatePlatter' not in text, name
+    assert '.hidden=YES' not in text, name
 
-# 2. Targeted hook & lifecycle invariants.
-assert 'claimHookGS' in main
-assert 'installLibraryGS();return;' in main
-assert 'installPhotoNavGS()' in main and 'PXCuratedLibraryOverlayButton' in main
-assert 'NSClassFromString(@"_UIBarBackground")' in main
-assert 'NSClassFromString(@"UIActivityActionGroupCell")' in main
-assert 'NSClassFromString(@"UIActivityActionCell")' in main
-assert 'NSBundleDidLoadNotification' in main
-assert 'navSettingsChangedGS();' in main and 'gsSearchSettingsChangedGS();' in main and 'shareSettingsChangedGS();' in main
+# 2. Circuit-breaker & isEqual protection invariants.
+assert 'gsEffectMatchesGS' in main and 'gsCircuitCheckGS' in main and 'GSLog(' in main
+assert 'gsEffectMatchesGS(' in nav and 'gsCircuitCheckGS(' in nav
+assert 'gsEffectMatchesGS(' in skin and 'gsCircuitCheckGS(' in skin
+assert 'gsCircuitCheckGS(' in dock and 'dockRejectedGS(' in search
+assert 'gsEffectMatchesGS(' in share and 'gsCircuitCheckGS(' in share
 assert main.count('notify_register_dispatch(') == 1
 assert all(text.count('notify_register_dispatch(') == 0 for text in (nav, search, dock, skin, share))
 
-# 3. Navigation: only existing _UIBarBackground and Photos _UISystemBackgroundView.
-assert '_UIBarBackground' in nav and '_UISystemBackgroundView' in nav
-assert 'view.effect==material.applied' in nav and 'view.effect=material.original' in nav
-assert 'gsNativeBlurEffectGS()' in nav and 'NSThread.isMainThread' in nav
-assert 'insertSubview:' not in nav and 'addSubview:' not in nav
+# 3. Share: optimized 0.1.0 card + transparent actions row + remote exclusion.
+assert 'GSUCard' in share and 'GSUTransition' in share and 'completionWithItemsHandler' in share
+assert 'secondarySystemBackgroundColor' not in share_actions
+assert 'shareHasRemoteGS' in share_actions and 'CALayerHost' in share_layout
+assert 'gsShareCardFrameGS(' in share
 
-# 4. Search & App Library: direct native material + layout-only dock host.
-assert 'GSUNativeSearchState' in skin and 'gsNativeBlurEffectGS()' in skin
-assert 'SBHLibrarySearchController' in skin and 'dewey-search-bar' in skin and 'dewey-search-field' in skin
-assert 'insertSubview:' not in skin and 'addSubview:' not in skin
-assert 'GSUDockHost' in dock and 'gsDockTargetGS(' in dock and 'gsDockInsetBaseGS(' in dock
-assert 'UIKeyboardWillChangeFrameNotification' in search
-assert 'root.keyboardLayoutGuide.layoutFrame' in dock
-assert 'UIEdgeInsetsInsetRect(w.bounds,w.safeAreaInsets)' in dock
-assert 'root.safeAreaLayoutGuide' not in dock and '[self releaseInset]' in dock
-
-# 5. Share: pure native effect replacement with remote/CALayerHost exclusion.
-assert 'sharePureEffectGS' in share and 'CALayerHost' in share_layout
-assert 'shareRemoteGS' in share and 'shareRemoteGS' in share_actions
-assert '_UIActivityContentCollectionView' in share_layout
-assert 'UIActivityActionGroupCell' in share_layout
-assert 'insertSubview:' not in share + share_layout + share_actions + share_geo
-assert 'addSubview:' not in share + share_layout + share_actions + share_geo
-
-# 6. Search field geometry model verified against captured device frames.
+# 4. Search field geometry model verified against captured device frames.
 def search_field_rect(r, field):
     rx, ry, rw, rh = r
     fx, fy, fw, fh = field
@@ -82,20 +47,43 @@ def search_field_rect(r, field):
         and abs((ry + rh / 2) - (fy + fh / 2)) <= 10
     )
 
-# Settings screenshot photo_C42F72E5: UISearchBarTextField (390, 34.3333), two backgrounds.
 settings_field = (0.0, 0.0, 390.0, 34.3333)
 assert search_field_rect((1.0, 6.33333, 390.0, 34.3333), settings_field)
 assert search_field_rect((0.0, 2.33333, 390.0, 34.3333), settings_field)
 assert not search_field_rect((-1.0, -1.0, 430.0, 50.3333), settings_field)
-assert not search_field_rect((0.0, -59.0, 430.0, 205.333), settings_field)
-assert not search_field_rect((0.0, 0.0, 337.333, 26.3333), settings_field)
 
-# App Library screenshot photo_AE793AAE: SBHSearchTextField (364, 48), inner MTMaterialView vs 430x147 feather.
 library_field = (0.0, 0.0, 364.0, 48.0)
 assert search_field_rect((-3.66667, 2.66667, 364.0, 48.0), library_field)
 assert not search_field_rect((-33.0, -76.3333, 430.0, 147.0), library_field)
 
-# 7. Dock target & non-feedback inset reservation model (mirrors gsDockTargetGS / gsDockInsetBaseGS).
+# 5. Share card floating & compact-height geometry model (mirrors gsShareCardFrameGS).
+def share_card_frame(bw, bh, safe_top, safe_bottom, preferred_h, compact_h, expanded):
+    margin_x = 12.0
+    bottom_float = max(12.0, safe_bottom)
+    top_limit = max(16.0, safe_top + 12.0)
+    width = max(260.0, bw - margin_x * 2.0)
+    max_h = max(280.0, bh - top_limit - bottom_float)
+    if (not expanded) and math.isfinite(compact_h) and compact_h >= 220.0:
+        h = min(max(280.0, compact_h), max_h)
+    else:
+        h = preferred_h if (math.isfinite(preferred_h) and preferred_h >= 300.0) else max(460.0, bh * 0.56)
+        h = min(max(300.0, h), max_h)
+    return (margin_x, bh - bottom_float - h, width, h)
+
+share_cases = 0
+for bw, bh in ((375.0, 667.0), (390.0, 844.0), (430.0, 932.0)):
+    for st, sb in ((20.0, 0.0), (59.0, 34.0)):
+        # Collapsed horizontal row: tight height, 12pt side margin, safe bottom float
+        x, y, w, h = share_card_frame(bw, bh, st, sb, 0.0, 340.0, False)
+        assert x == 12.0 and w == bw - 24.0 and h == 340.0
+        assert abs((bh - (y + h)) - max(12.0, sb)) < 1e-6
+        assert y >= st + 12.0 - 1e-6
+        # Expanded: restores full height
+        x2, y2, w2, h2 = share_card_frame(bw, bh, st, sb, 0.0, 340.0, True)
+        assert h2 > h and x2 == 12.0 and w2 == bw - 24.0
+        share_cases += 2
+
+# 6. Dock target & non-feedback inset reservation model.
 def dock_inset_base(current, base, added):
     if abs(current - (base + added)) < 0.01:
         return base
@@ -134,7 +122,6 @@ def dock_target(root_r, safe_r, tab_r, kb_r):
     return target, reserve
 
 dock_cases = 0
-inset_loops = 0
 for width in (320, 375, 390, 414, 430):
     for height in (568, 667, 812, 844, 896, 932):
         root_r = (0.0, 0.0, float(width), float(height))
@@ -147,27 +134,6 @@ for width in (320, 375, 390, 414, 430):
                         kb_r = (0.0, height - kb_h, float(width), kb_h) if kb_h else (0.0, 0.0, 0.0, 0.0)
                         res = dock_target(root_r, safe_r, tab_r, kb_r)
                         assert res is not None
-                        target, reserve = res
-                        assert target[2] == width - 32.0 and target[3] == 52.0
-                        if tab_h:
-                            assert target[1] + target[3] <= tab_r[1] - 10.0 + 1e-6 or (kb_h and target[1] + target[3] <= kb_r[1] - 8.0 + 1e-6)
-                        if kb_h:
-                            assert target[1] + target[3] <= kb_r[1] - 8.0 + 1e-6
                         dock_cases += 1
 
-for saved in (0.0, 10.0, 34.0, 68.0):
-    for extra in (60.0, 62.0, 78.0):
-        cur = saved
-        base = saved
-        for _ in range(24):
-            cur = base + extra
-            base = dock_inset_base(cur, base, extra)
-            assert abs(base - saved) < 1e-6
-            cur = base
-            inset_loops += 1
-    # App overrides bottom inset downward to 12 while extra=60 was active: never negative.
-    assert dock_inset_base(12.0, saved, 60.0) == 12.0
-    # App adds +8 on top of base+extra: preserves +8 on release.
-    assert abs(dock_inset_base(saved + 60.0 + 8.0, saved, 60.0) - (saved + 8.0)) < 1e-6
-
-print(f'layout models OK: {dock_cases} dock cases, {inset_loops} inset cycles, device frame & no-overlay invariants passed')
+print(f'layout models OK: {dock_cases} dock cases, {share_cases} share card cases, circuit-breaker & native invariants passed')

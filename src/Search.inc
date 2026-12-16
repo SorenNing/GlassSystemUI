@@ -37,6 +37,7 @@ static void updateDockGS(UINavigationController *nav){
     if(!item.searchController && vc.navigationItem.searchController)item=vc.navigationItem;
     UISearchController *sc=item.searchController;
     GSUDockHost *g=objc_getAssociatedObject(nav,&previousDock);
+    if(g && g.adjusting)return;
     BOOL valid=vc && nav.viewIfLoaded.window && nav.viewIfLoaded.bounds.size.height>300 && !keepTop(vc) && !shareBranch(nav.navigationBar);
     UISearchBar *current=sc.searchBar ?: g.bar;
     valid=valid && !current.showsScopeBar && current.scopeButtonTitles.count<=1;
@@ -46,9 +47,7 @@ static void updateDockGS(UINavigationController *nav){
     if(!valid)return;
     if(g){[g place];return;}
     UISearchBar *b=sc.searchBar ?: candidateBarGS(nav,vc);
-    if(!b || !b.window || b.window!=nav.view.window || b.showsScopeBar || b.scopeButtonTitles.count>1 || b.bounds.size.width<160 || b.hidden)return;
-    // Bare header bars retain their app-owned delegate. Only simple headers or
-    // controller-owned bars are eligible; a form's embedded search stays native.
+    if(!b || dockRejectedGS(b) || !b.window || b.window!=nav.view.window || b.showsScopeBar || b.scopeButtonTitles.count>1 || b.bounds.size.width<160 || b.hidden)return;
     if(!sc && ![b isDescendantOfView:nav.navigationBar]){
         UITableView *table=(UITableView *)ancestorGS(b,UITableView.class);UIView *head=table.tableHeaderView;
         if(!head || !(head==b || ([b isDescendantOfView:head] && head.bounds.size.height<=b.bounds.size.height+24)))return;
@@ -69,6 +68,8 @@ static void updateDockGS(UINavigationController *nav){
 }
 static void scheduleDockGS(UINavigationController *nav){
     if(!nav || objc_getAssociatedObject(nav,&queuedDock))return;
+    GSUDockHost *existing=objc_getAssociatedObject(nav,&previousDock);
+    if(existing && existing.adjusting)return;
     objc_setAssociatedObject(nav,&queuedDock,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UINavigationController *weakNav=nav;
     dispatch_async(dispatch_get_main_queue(),^{
@@ -80,8 +81,9 @@ static void scheduleDockGS(UINavigationController *nav){
 }
 static void registerBarGS(UISearchBar *bar){
     GSField(bar.searchTextField);
+    if(dockRejectedGS(bar))return;
     GSUDockHost *g=dockHostGS(bar);
-    if(g){[g refresh];return;}
+    if(g){if(!g.adjusting)[g refresh];return;}
     if(!bar.window || !GSOn(@"Floating") || !GSOn(@"Search"))return;
     for(UIResponder *r=bar;r;r=r.nextResponder){
         if(![r isKindOfClass:UIViewController.class])continue;
@@ -95,5 +97,5 @@ static void registerBarGS(UISearchBar *bar){
     }
 }
 static void searchControllerGS(UISearchController *sc){
-    GSUDockHost *g=dockHostGS(sc.searchBar);[g place];[g refresh];
+    GSUDockHost *g=dockHostGS(sc.searchBar);if(g && !g.adjusting){[g place];[g refresh];}
 }

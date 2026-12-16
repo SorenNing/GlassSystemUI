@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>GlassSystemUI</string>
 			<key>footerText</key>
-			<string>直接替换系统现有原生材质实例，不盖新底托、不隐藏原生背景。无独立原生材质层的控件保持系统原样。</string>
+			<string>导航与搜索直接替换系统原生材质实例并带高频重入熔断；分享面板保留悬浮玻璃卡片与横排快捷操作。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -108,7 +108,7 @@
 			<key>label</key>
 			<string>分享</string>
 			<key>footerText</key>
-			<string>保留系统原生分享布局、推荐行、App 行与操作回调，仅直接替换面板及操作分组现有的原生模糊层。</string>
+			<string>启用悬浮玻璃卡片、中心缩放转场与本地横排快捷操作；保留原生标题、关闭按钮与远程分享列表。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -121,6 +121,54 @@
 			<string>com.ning.glasssystemui</string>
 			<key>default</key>
 			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>key</key>
+			<string>Layout</string>
+			<key>label</key>
+			<string>分享卡片悬浮与横排操作</string>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
+			<key>default</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>诊断</string>
+			<key>footerText</key>
+			<string>默认关闭。开启后按节流方式记录最近 120 条模块命中、扫描类名与熔断信息，供定位问题。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>key</key>
+			<string>Diagnostics</string>
+			<key>label</key>
+			<string>启用诊断日志</string>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
+			<key>default</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>复制诊断日志</string>
+			<key>action</key>
+			<string>copyLogsGS</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>清空诊断日志</string>
+			<key>action</key>
+			<string>clearLogsGS</string>
 		</dict>
 		<dict>
 			<key>cell</key>

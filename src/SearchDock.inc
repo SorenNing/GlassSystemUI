@@ -1,11 +1,9 @@
 // A layout-only host for the actual native bar. Never supplies material.
-static char gsDockLink;
-static BOOL gsNear(CGFloat a,CGFloat b){return fabs(a-b)<.01;}
+static char gsDockLink,gsDockBreakerKey;
+static BOOL gsNear(CGFloat a,CGFloat b){return fabs(a-b)<.5;}
 // GS_DOCK_GEOMETRY_BEGIN
 static CGFloat gsDockInsetBaseGS(CGFloat current,CGFloat base,CGFloat added){
     if(fabs(current-(base+added))<.01)return base;
-    // Preserve additive app changes; a smaller absolute replacement relinquishes
-    // our old reservation rather than manufacturing a negative bottom inset.
     return current>=added?current-added:current;
 }
 static BOOL gsDockTargetGS(CGRect root,CGRect safe,CGRect tab,CGRect keyboard,CGRect *target,CGFloat *reserve){
@@ -56,6 +54,9 @@ static BOOL gsDockTargetGS(CGRect root,CGRect safe,CGRect tab,CGRect keyboard,CG
 static GSUDockHost *dockHostGS(UISearchBar *bar){
     GSUDockLink *link=objc_getAssociatedObject(bar,&gsDockLink);return link.host;
 }
+static BOOL dockRejectedGS(UISearchBar *bar){
+    GSUDockLink *link=objc_getAssociatedObject(bar,&gsDockLink);return link.rejected;
+}
 static UIView *gsDockViewGS(id item){
     if([item isKindOfClass:UILayoutGuide.class])return [(UILayoutGuide *)item owningView];
     return [item isKindOfClass:UIView.class]?item:nil;
@@ -77,8 +78,6 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
     for(UIView *v=b;v && ![v isKindOfClass:UIWindow.class];v=v.superview){
         for(NSLayoutConstraint *c in v.constraints){
             UIView *first=gsDockViewGS(c.firstItem),*second=gsDockViewGS(c.secondItem);
-            // Leave bar-to-field/internal layout rules native. Only detach the
-            // real bar's external placement and its own fixed-size rules.
             BOOL touches=first==b || second==b;
             BOOL internal=first && second && gsDockInsideGS(first,b) && gsDockInsideGS(second,b);
             if(c.active && touches && !internal){[self.nativeRules addObject:c];c.active=NO;}
@@ -116,55 +115,58 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
 }
 - (void)stop {
     if(self.stopped)return;self.stopped=YES;self.adjusting=YES;
-    [NSNotificationCenter.defaultCenter removeObserver:self];[self releaseInset];UISearchBar *b=self.bar;
-    GSUDockLink *link=objc_getAssociatedObject(b,&gsDockLink);
-    if(link.host==self){
-        if(self.rejected){link.host=nil;link.rejected=YES;link.owner=self.owner;link.controller=self.controller;link.active=self.controller.active;}
-        else objc_setAssociatedObject(b,&gsDockLink,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [self releaseInset];
+    UISearchBar *b=self.bar;
+    if(b){
+        GSUDockLink *link=objc_getAssociatedObject(b,&gsDockLink);
+        if(link && link.host==self){
+            link.host=nil;
+            if(self.rejected)link.rejected=YES;
+        }
+        objc_setAssociatedObject(b.searchTextField,&gsDockSource,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if(b.superview==self && self.captured){
+            [b removeFromSuperview];
+            b.translatesAutoresizingMaskIntoConstraints=self.nativeMask;
+            if(self.nativeParent){
+                NSUInteger idx=MIN(self.nativeIndex,self.nativeParent.subviews.count);
+                [self.nativeParent insertSubview:b atIndex:idx];
+            }
+            if(self.nativeMask)b.frame=self.nativeFrame;
+            for(NSLayoutConstraint *c in self.nativeRules)if(gsDockConstraintValid(c))c.active=YES;
+            if(self.table && self.header && !self.table.tableHeaderView)self.table.tableHeaderView=self.header;
+        }
     }
-    objc_setAssociatedObject(b.searchTextField,&gsDockSource,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if(b.superview==self){
-        b.translatesAutoresizingMaskIntoConstraints=self.nativeMask;
-        if(self.nativeParent){[self.nativeParent insertSubview:b atIndex:MIN(self.nativeIndex,self.nativeParent.subviews.count)];b.frame=self.nativeFrame;}
-        else [b removeFromSuperview];
-        if(self.header && self.table && !self.table.tableHeaderView)self.table.tableHeaderView=self.header;
-    }
-    // If UIKit reclaimed the bar elsewhere, never drag it back or activate
-    // constraints from a stale parent. Native navigation/controller stay owners.
-    if(b.superview==self.nativeParent)for(NSLayoutConstraint *c in self.nativeRules)if(gsDockConstraintValid(c))c.active=YES;
-    [self removeFromSuperview];[self.navigation.viewIfLoaded setNeedsLayout];GSField(b.searchTextField);
-    self.nativeRules=nil;self.nativeParent=nil;self.header=nil;self.bar=nil;self.adjusting=NO;
+    [self removeFromSuperview];
+    self.adjusting=NO;
 }
 - (void)refresh {
-    if(self.stopped || self.adjusting || self.scheduled)return;self.scheduled=YES;
+    if(self.stopped || self.adjusting || self.scheduled)return;
+    self.scheduled=YES;
     __weak GSUDockHost *weakSelf=self;
-    dispatch_async(dispatch_get_main_queue(),^{GSUDockHost *g=weakSelf;g.scheduled=NO;[g place];});
+    dispatch_async(dispatch_get_main_queue(),^{
+        GSUDockHost *s=weakSelf;if(!s)return;
+        s.scheduled=NO;[s place];
+    });
 }
-- (void)editing:(NSNotification *)note {
-    (void)note;[self refresh];__weak GSUDockHost *weakSelf=self;
-    id<UIViewControllerTransitionCoordinator> tx=self.controller.transitionCoordinator;
-    [tx animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context){[weakSelf refresh];}];
-}
+- (void)editing:(__unused NSNotification *)note {[self refresh];}
 - (void)keyboard:(NSNotification *)note {
-    if(self.stopped || !self.window)return;
-    NSValue *end=note.userInfo[UIKeyboardFrameEndUserInfoKey];
-    if(end){self.keyboardFrame=end.CGRectValue;self.keyboardKnown=YES;}
-    if([note.name isEqual:UIKeyboardDidHideNotification])self.keyboardKnown=NO;
-    NSTimeInterval duration=MIN(.45,MAX(0,[note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]));
-    UIViewAnimationOptions curve=(UIViewAnimationOptions)([note.userInfo[UIKeyboardAnimationCurveUserInfoKey] unsignedIntegerValue]<<16);
-    [UIView animateWithDuration:duration delay:0 options:curve|UIViewAnimationOptionBeginFromCurrentState animations:^{[self place];} completion:^(__unused BOOL finished){[self refresh];}];
+    if(self.stopped)return;
+    if([note.name isEqual:UIKeyboardDidHideNotification]){
+        self.keyboardKnown=NO;self.keyboardFrame=CGRectZero;[self refresh];return;
+    }
+    NSValue *val=note.userInfo[UIKeyboardFrameEndUserInfoKey];
+    if(val){self.keyboardFrame=val.CGRectValue;self.keyboardKnown=YES;[self refresh];}
 }
-- (void)layoutSubviews {[super layoutSubviews];[self place];}
 - (void)place {
     if(self.stopped || self.adjusting)return;
-    UINavigationController *nav=self.navigation;UISearchBar *b=self.bar;
-    UIView *root=[self hostRoot];
-    if(!root.window || nav.topViewController!=self.owner || !GSOn(@"Search") || !GSOn(@"Floating"))return;
-    if(self.item && self.item.searchController!=self.controller)return;
-    if(b.showsScopeBar || b.scopeButtonTitles.count>1)return;
+    if(!gsCircuitCheckGS(self,&gsDockBreakerKey,16,1.0,@"dock")){
+        self.rejected=YES;[self stop];return;
+    }
+    UISearchBar *b=self.bar;UIView *root=[self hostRoot];
+    if(!b || !root || !root.window || (self.item && self.item.searchController!=self.controller)){[self stop];return;}
+    if(b.showsScopeBar || b.scopeButtonTitles.count>1){[self stop];return;}
     self.adjusting=YES;
-    // Use the window safe area, not the controller's extra bottom inset. The
-    // latter is our content reservation and must never feed back into docking.
     UIWindow *w=root.window;
     CGRect safe=[w convertRect:UIEdgeInsetsInsetRect(w.bounds,w.safeAreaInsets) toView:root];
     safe=CGRectIntersection(safe,root.bounds);
@@ -177,8 +179,6 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
             tabRect=tr;uncovered=MIN(uncovered,CGRectGetMinY(tr));
         }
     }
-    // The layout guide follows interactive keyboard movement; the notification
-    // end frame supplies the same target before the system animation begins.
     CGRect kbRect=CGRectZero;
     CGRect kb=root.keyboardLayoutGuide.layoutFrame;
     if(kb.size.height>80 && CGRectIntersectsRect(kb,root.bounds))kbRect=kb;
@@ -205,9 +205,9 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
         objc_setAssociatedObject(b.searchTextField,&gsDockSource,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [b.searchTextField setNeedsLayout];
     }
-    // Reserve the real host footprint above the native toolbar. Never add the
-    // keyboard's full height a second time to UIKit's own keyboard avoidance.
     CGFloat extra=MAX(reserve,MIN(78,uncovered-CGRectGetMinY(target)));
-    [self reserveInset:extra];self.adjusting=NO;
+    [self reserveInset:extra];
+    GSLog(@"dock",@"placed",[NSString stringWithFormat:@"bar=%@ rect=%.0f,%.0f,%.0f,%.0f res=%.0f",NSStringFromClass(b.class),target.origin.x,target.origin.y,target.size.width,target.size.height,extra]);
+    self.adjusting=NO;
 }
 @end

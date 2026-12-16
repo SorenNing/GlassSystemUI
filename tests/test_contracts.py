@@ -15,6 +15,10 @@ for item in plistlib.loads((root/'Prefs/Resources/Root.plist').read_bytes())['it
 
 for marker in [
     'gsNativeBlurEffectGS',
+    'gsEffectMatchesGS',
+    'gsCircuitCheckGS',
+    'GSLog(',
+    'DiagnosticLogs',
     'UIBlurEffectStyleSystemUltraThinMaterial',
     '_UIBarBackground',
     'PXCuratedLibraryOverlayButton',
@@ -31,6 +35,9 @@ for marker in [
     'GSUNativeSearchState',
     'GSUShareMaterial',
     'GSUShareState',
+    'GSUCard',
+    'GSUTransition',
+    'gsShareCardFrameGS',
     'UIActivityViewController.class',
     'UIActivityContentViewController',
     '_UIActivityContentCollectionView',
@@ -44,7 +51,6 @@ for marker in [
 for forbidden in [
     'UIAlertController',
     'MakeTranslation',
-    'GSCreatePlatter',
     'GSGlass(',
     'gsMaterialGS(',
     'GSUNavOverlay',
@@ -54,9 +60,8 @@ for forbidden in [
     'GSUShareAnimator',
     'GSUShareListState',
     'GSUShareCompletion',
-    'UIModalPresentationCustom',
+    'secondarySystemBackgroundColor',
     'object_setClass(',
-    'presentViewController:animated:completion:',
     '.hidden=YES',
     'layer.mask=',
 ]:

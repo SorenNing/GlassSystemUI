@@ -1,17 +1,13 @@
-// Native-material-only ShareSheet. Directly mutates verified native
-// UIVisualEffectView instances (outer sheet, nested _UIActivityContentCollectionView,
-// share navigation _UIBarBackground, and action cell _UISystemBackgroundView)
-// without inserting overlays, hiding native layers, or replacing presentation.
-#include "ShareLayout.inc"
 #include "ShareGeometry.inc"
+#include "ShareLayout.inc"
+#include "ShareActions.inc"
+
 @class GSUShareMaterial;
-static void releaseShareMaterialGS(GSUShareMaterial *material);
-static void queueShareGS(UIView *owner);
+static void releaseShareMaterialGS(GSUShareMaterial *m);
+static void shareApplyTreeGS(UIView *root,id owner);
+static void shareRestoreOwnerGS(id owner);
+
 @interface GSUShareMaterial : NSObject
-@property(nonatomic,weak) UIView *owner;
-@property(nonatomic,weak) UIView *root;
-@property(nonatomic,weak) UIView *parent;
-@property(nonatomic,weak) UIView *rootParent;
 @property(nonatomic,weak) UIVisualEffectView *view;
 @property(nonatomic,strong) UIVisualEffect *original;
 @property(nonatomic,strong) UIVisualEffect *applied;
@@ -19,9 +15,8 @@ static void queueShareGS(UIView *owner);
 @end
 @implementation GSUShareMaterial
 @end
+
 @interface GSUShareState : NSObject
-@property(nonatomic,weak) UIView *parent;
-@property(nonatomic,weak) UIWindow *window;
 @property(nonatomic,strong) NSMutableArray<GSUShareMaterial *> *materials;
 @end
 @implementation GSUShareState
@@ -31,135 +26,209 @@ static void queueShareGS(UIView *owner);
     else if(list.count){dispatch_async(dispatch_get_main_queue(),^{for(GSUShareMaterial *m in list)releaseShareMaterialGS(m);});}
 }
 @end
-static NSHashTable<UIView *> *shareManagedGS(void){
-    static NSHashTable<UIView *> *owners;static dispatch_once_t once;
+
+static char shareStateKey,shareMatKey,shareTransKey,shareBreakerKey;
+static NSHashTable<id> *shareOwnersGS(void){
+    static NSHashTable<id> *owners;static dispatch_once_t once;
     dispatch_once(&once,^{owners=[NSHashTable weakObjectsHashTable];});
     return owners;
 }
-static void releaseShareMaterialGS(GSUShareMaterial *material){
-    UIVisualEffectView *view=material.view;
-    if(view && view.effect==material.applied && view.effect!=material.original){
-        [UIView performWithoutAnimation:^{view.effect=material.original;}];
+static void releaseShareMaterialGS(GSUShareMaterial *m){
+    UIVisualEffectView *v=m.view;
+    if(v && gsEffectMatchesGS(v.effect,m.applied) && !gsEffectMatchesGS(v.effect,m.original)){
+        [UIView performWithoutAnimation:^{v.effect=m.original;}];
     }
-    if(view && objc_getAssociatedObject(view,&shareMaterialKey)==material)
-        objc_setAssociatedObject(view,&shareMaterialKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    material.view=nil;material.owner=nil;material.root=nil;
-    material.parent=nil;material.rootParent=nil;material.original=nil;material.applied=nil;
+    if(v && objc_getAssociatedObject(v,&shareMatKey)==m)
+        objc_setAssociatedObject(v,&shareMatKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    m.view=nil;m.original=nil;m.applied=nil;
 }
-static void restoreShareGS(UIView *owner){
+static void shareRestoreOwnerGS(id owner){
     if(!owner)return;
     GSUShareState *state=objc_getAssociatedObject(owner,&shareStateKey);
     for(GSUShareMaterial *m in state.materials)releaseShareMaterialGS(m);
     [state.materials removeAllObjects];
     objc_setAssociatedObject(owner,&shareStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
-static GSUShareState *beginShareGS(UIView *owner){
-    GSUShareState *state=objc_getAssociatedObject(owner,&shareStateKey);
-    if(state && (state.parent!=owner.superview || state.window!=owner.window)){restoreShareGS(owner);state=nil;}
-    for(GSUShareMaterial *m in state.materials)m.seen=NO;
-    return state;
-}
-static void pruneShareGS(UIView *owner,GSUShareState *state){
-    for(NSUInteger i=state.materials.count;i>0;i--){
-        GSUShareMaterial *m=state.materials[i-1];
-        if(!m.seen){releaseShareMaterialGS(m);[state.materials removeObjectAtIndex:i-1];}
-    }
-    if(state && !state.materials.count)objc_setAssociatedObject(owner,&shareStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-static void applyShareMaterialGS(UIVisualEffectView *view,UIView *root,UIView *owner,GSUShareState *__strong *state){
-    if(!sharePureEffectGS(view))return;
-    GSUShareMaterial *m=objc_getAssociatedObject(view,&shareMaterialKey);
-    if(m && m.owner && m.owner!=owner){
-        // Another active owner (e.g. content VC or action cell) already owns this exact view.
-        if(m.view==view && m.parent==view.superview)return;
-        releaseShareMaterialGS(m);m=nil;
-    }else if(m && (m.root!=root || m.parent!=view.superview || m.rootParent!=root.superview)){
-        releaseShareMaterialGS(m);m=nil;
-    }
-    UIVisualEffect *current=view.effect;
-    if(![current isKindOfClass:UIBlurEffect.class])return;
-    if(!*state){
-        *state=[GSUShareState new];(*state).parent=owner.superview;(*state).window=owner.window;
-        (*state).materials=[NSMutableArray array];
-        objc_setAssociatedObject(owner,&shareStateKey,*state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if(!m){
-        m=[GSUShareMaterial new];m.view=view;m.owner=owner;m.root=root;
-        m.parent=view.superview;m.rootParent=root.superview;m.original=current;
-        objc_setAssociatedObject(view,&shareMaterialKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [(*state).materials addObject:m];
-    }else if(current!=m.applied){
-        m.original=current;
-    }
-    m.seen=YES;
-    if(current==m.applied)return;
-    UIBlurEffect *replacement=gsNativeBlurEffectGS();
-    if(current!=replacement)[UIView performWithoutAnimation:^{view.effect=replacement;}];
-    m.applied=view.effect;
-}
-#include "ShareActions.inc"
-static void shareScanHostGS(UIView *view,UIView *owner,GSUShareState *__strong *state,NSInteger depth,NSInteger *budget){
-    if(!view || depth<=0 || --*budget<0 || view.hidden || view.alpha<.02 || shareRemoteGS(view))return;
-    if(shareNativeGroupGS(view))return; // Action cells manage their own _UISystemBackgroundView.
+static void shareScanEffectsGS(UIView *view,GSUShareState *state,NSInteger depth,NSUInteger *hits){
+    if(!view || depth<=0 || view.hidden || view.alpha<.02 || shareRemoteViewGS(view))return;
     if([view isKindOfClass:UIVisualEffectView.class]){
-        if(shareVisibleGS(view))applyShareMaterialGS((UIVisualEffectView *)view,view,owner,state);
-        // Never descend into effect contentView foreground/vibrancy layers.
+        UIVisualEffectView *vev=(UIVisualEffectView *)view;
+        if(sharePureEffectGS(vev)){
+            GSUShareMaterial *m=objc_getAssociatedObject(vev,&shareMatKey);
+            if(!m){
+                m=[GSUShareMaterial new];m.view=vev;m.original=vev.effect;
+                objc_setAssociatedObject(vev,&shareMatKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [state.materials addObject:m];
+            }else if(!gsEffectMatchesGS(vev.effect,m.applied)){
+                m.original=vev.effect;
+            }
+            m.seen=YES;
+            if(hits)(*hits)++;
+            if(!gsEffectMatchesGS(vev.effect,m.applied)){
+                UIBlurEffect *rep=gsNativeBlurEffectGS();
+                if(!gsEffectMatchesGS(vev.effect,rep))[UIView performWithoutAnimation:^{vev.effect=rep;}];
+                m.applied=vev.effect;
+            }
+        }
         return;
     }
     if([view isKindOfClass:UIControl.class] || [view isKindOfClass:UILabel.class] || [view isKindOfClass:UIImageView.class])return;
-    // Allow descending into known ShareSheet structural containers and nested
-    // _UIActivityContentCollectionView layers observed in device hierarchies.
-    BOOL container=(view==owner) || shareNativeListGS(view) ||
-        shareClassGS(view,@"_UIBarBackground") ||
-        [view isKindOfClass:UINavigationBar.class] ||
-        shareClassGS(view,@"UILayoutContainerView") ||
-        shareClassGS(view,@"UINavigationTransitionView") ||
-        shareClassGS(view,@"UIViewControllerWrapperView") ||
-        view.class==UIView.class;
-    if(!container)return;
-    for(UIView *child in view.subviews){
-        if(*budget<=0)break;
-        shareScanHostGS(child,owner,state,depth-1,budget);
+    for(UIView *child in view.subviews)shareScanEffectsGS(child,state,depth-1,hits);
+}
+static void shareApplyTreeGS(UIView *root,id owner){
+    if(!root || !owner)return;
+    if(!GSOn(@"Share") || !root.window){shareRestoreOwnerGS(owner);return;}
+    if(!gsCircuitCheckGS(owner,&shareBreakerKey,24,1.0,@"share")){shareRestoreOwnerGS(owner);return;}
+    NSHashTable *owners=shareOwnersGS();
+    if(![owners containsObject:owner])[owners addObject:owner];
+    GSUShareState *state=objc_getAssociatedObject(owner,&shareStateKey);
+    if(!state){
+        state=[GSUShareState new];state.materials=[NSMutableArray array];
+        objc_setAssociatedObject(owner,&shareStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for(GSUShareMaterial *m in state.materials)m.seen=NO;
+    NSUInteger hits=0;
+    shareScanEffectsGS(root,state,8,&hits);
+    NSMutableArray<GSUShareMaterial *> *kept=[NSMutableArray array];
+    for(GSUShareMaterial *m in state.materials){
+        if(m.seen && m.view && m.view.window==root.window)[kept addObject:m];
+        else releaseShareMaterialGS(m);
+    }
+    state.materials=kept;
+    if(!kept.count)objc_setAssociatedObject(owner,&shareStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(GSDiagOn()){
+        GSLog(@"share",hits?@"material-applied":@"no-blur",
+            [NSString stringWithFormat:@"owner=%@ hits=%lu",NSStringFromClass([owner class]),(unsigned long)hits]);
     }
 }
-static void renderShareOwnerGS(UIView *owner){
-    if(shareNativeGroupGS(owner)){renderShareCellGS((UICollectionViewCell *)owner);return;}
-    if(!owner.window || !GSOn(@"Share") || !shareVisibleGS(owner)){restoreShareGS(owner);return;}
-    GSUShareState *state=beginShareGS(owner);
-    NSInteger budget=128;
-    shareScanHostGS(owner,owner,&state,8,&budget);
-    pruneShareGS(owner,state);
+
+@interface GSUCard : UIPresentationController
+@property(nonatomic,strong) UIControl *outside;
+@end
+@implementation GSUCard
+- (CGRect)frameOfPresentedViewInContainerView {
+    UIView *c=self.containerView;
+    if(!c)return CGRectZero;
+    UIViewController *vc=self.presentedViewController;
+    NSNumber *compact=objc_getAssociatedObject(vc,&shareCompactHeightKey);
+    BOOL expanded=[objc_getAssociatedObject(vc,&shareExpandedKey) boolValue];
+    return gsShareCardFrameGS(c.bounds,c.safeAreaInsets,vc.preferredContentSize.height,compact?compact.doubleValue:0.0,expanded);
 }
-static void queueShareGS(UIView *owner){
-    if(!owner || objc_getAssociatedObject(owner,&shareQueuedKey))return;
-    objc_setAssociatedObject(owner,&shareQueuedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak UIView *weakOwner=owner;
-    dispatch_async(dispatch_get_main_queue(),^{
-        UIView *v=weakOwner;if(!v)return;
-        renderShareOwnerGS(v);
-        objc_setAssociatedObject(v,&shareQueuedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    });
+- (void)closeCard {
+    UIViewController *v=self.presentedViewController;
+    if(v.modalInPresentation || v.presentedViewController || v.isBeingDismissed)return;
+    if([self.delegate respondsToSelector:@selector(presentationControllerShouldDismiss:)] && ![self.delegate presentationControllerShouldDismiss:self])return;
+    UIActivityViewControllerCompletionWithItemsHandler handler=nil;
+    if([v isKindOfClass:UIActivityViewController.class]){
+        handler=[(UIActivityViewController *)v completionWithItemsHandler];
+    }
+    [v dismissViewControllerAnimated:YES completion:^{
+        if(handler)handler(nil,NO,nil,nil);
+    }];
 }
-static void shareDetachGS(UIViewController *vc){
-    UIView *body=vc.viewIfLoaded;
-    if(body && !body.window)restoreShareGS(body);
+- (void)presentationTransitionWillBegin {
+    [super presentationTransitionWillBegin];
+    self.outside=[[UIControl alloc] initWithFrame:self.containerView.bounds];
+    self.outside.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    [self.outside addTarget:self action:@selector(closeCard) forControlEvents:UIControlEventTouchUpInside];
+    [self.containerView insertSubview:self.outside atIndex:0];
+    UISwipeGestureRecognizer *pan=[[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(closeCard)];
+    pan.direction=UISwipeGestureRecognizerDirectionDown;pan.cancelsTouchesInView=NO;
+    [self.presentedView addGestureRecognizer:pan];
+}
+- (void)containerViewWillLayoutSubviews {
+    [super containerViewWillLayoutSubviews];
+    UIView *v=self.presentedView;
+    if(!v)return;
+    CGRect target=[self frameOfPresentedViewInContainerView];
+    if(CGAffineTransformIsIdentity(v.transform) && !CGRectEqualToRect(v.frame,target))v.frame=target;
+    v.clipsToBounds=YES;
+    v.layer.cornerCurve=kCACornerCurveContinuous;
+    v.layer.cornerRadius=38.0;
+    GSSharePlatter(v,v.bounds,38.0);
+    shareApplyTreeGS(v,self.presentedViewController);
+}
+@end
+
+static void shareNotifyCardLayoutGS(UIViewController *vc){
+    UIPresentationController *pc=vc.presentationController;
+    if([pc isKindOfClass:GSUCard.class] && pc.containerView){
+        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            [pc.containerView setNeedsLayout];
+            [pc.containerView layoutIfNeeded];
+        } completion:nil];
+    }
+}
+
+@interface GSUTransition : NSObject <UIViewControllerTransitioningDelegate,UIViewControllerAnimatedTransitioning>
+@property(nonatomic) BOOL opening;
+@end
+@implementation GSUTransition
+- (UIPresentationController *)presentationControllerForPresentedViewController:(UIViewController *)p presentingViewController:(UIViewController *)v sourceViewController:(__unused UIViewController *)s {
+    return [[GSUCard alloc] initWithPresentedViewController:p presentingViewController:v];
+}
+- (id<UIViewControllerAnimatedTransitioning>)animationControllerForPresentedController:(__unused UIViewController *)p presentingController:(__unused UIViewController *)v sourceController:(__unused UIViewController *)s {
+    self.opening=YES;return self;
+}
+- (id<UIViewControllerAnimatedTransitioning>)animationControllerForDismissedController:(__unused UIViewController *)v {
+    self.opening=NO;return self;
+}
+- (NSTimeInterval)transitionDuration:(__unused id<UIViewControllerContextTransitioning>)ctx {
+    return self.opening?0.25:0.20;
+}
+- (void)animateTransition:(id<UIViewControllerContextTransitioning>)ctx {
+    BOOL show=self.opening;
+    UIView *card=[ctx viewForKey:show?UITransitionContextToViewKey:UITransitionContextFromViewKey];
+    if(!card){[ctx completeTransition:NO];return;}
+    CGAffineTransform small=UIAccessibilityIsReduceMotionEnabled()?CGAffineTransformIdentity:CGAffineTransformMakeScale(0.05,0.05);
+    if(show){
+        card.frame=[ctx finalFrameForViewController:[ctx viewControllerForKey:UITransitionContextToViewControllerKey]];
+        [ctx.containerView addSubview:card];
+        [ctx.containerView layoutIfNeeded];
+        card.alpha=0;card.transform=small;
+    }
+    [UIView animateWithDuration:[self transitionDuration:ctx] delay:0 options:show?UIViewAnimationOptionCurveEaseOut:UIViewAnimationOptionCurveEaseIn animations:^{
+        card.alpha=show?1:0;card.transform=show?CGAffineTransformIdentity:small;
+    } completion:^(__unused BOOL finished){
+        BOOL ok=!ctx.transitionWasCancelled;
+        if(show!=ok)[card removeFromSuperview];
+        card.transform=CGAffineTransformIdentity;card.alpha=1;
+        [ctx completeTransition:ok];
+    }];
+}
+@end
+
+static void prepareShareGS(UIViewController *v){
+    if(![v isKindOfClass:UIActivityViewController.class] || !GSOn(@"Share") || !GSOn(@"Layout") || v.transitioningDelegate || v.traitCollection.userInterfaceIdiom==UIUserInterfaceIdiomPad || UIDevice.currentDevice.userInterfaceIdiom!=UIUserInterfaceIdiomPhone)return;
+    UIModalPresentationStyle style=v.modalPresentationStyle;
+    if(style!=UIModalPresentationAutomatic && style!=UIModalPresentationPageSheet && style!=UIModalPresentationFormSheet)return;
+    GSUTransition *t=[GSUTransition new];
+    objc_setAssociatedObject(v,&shareTransKey,t,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    v.modalPresentationStyle=UIModalPresentationCustom;
+    v.transitioningDelegate=t;
+    GSLog(@"share",@"card-prepared",[NSString stringWithFormat:@"cls=%@",NSStringFromClass(v.class)]);
+}
+static void shareActivityGS(UIViewController *vc){
+    if(!vc)return;
+    shareApplyTreeGS(vc.viewIfLoaded,vc);
 }
 static void shareHostGS(UIViewController *vc){
-    UIView *body=vc.viewIfLoaded;
-    if(!body)return;
-    if(!GSOn(@"Share") || !body.window || vc.isBeingDismissed){restoreShareGS(body);return;}
-    NSHashTable<UIView *> *owners=shareManagedGS();
-    if(![owners containsObject:body])[owners addObject:body];
-    queueShareGS(body);
+    if(!vc)return;
+    shareApplyTreeGS(vc.viewIfLoaded,vc);
+    shareActionsGS(vc);
 }
-static void shareActivityGS(UIActivityViewController *vc){
-    UIView *body=vc.viewIfLoaded;
-    if(!body)return;
-    if(!GSOn(@"Share") || !body.window || vc.isBeingDismissed){restoreShareGS(body);return;}
-    NSHashTable<UIView *> *owners=shareManagedGS();
-    if(![owners containsObject:body])[owners addObject:body];
-    queueShareGS(body);
+static void shareCellGS(UIView *cell){
+    if(!cell || !shareCellTargetGS(cell))return;
+    shareApplyTreeGS(cell,cell);
+}
+static void shareDetachGS(UIViewController *vc){
+    if(!vc)return;
+    shareActionsClearGS(vc);
+    shareRestoreOwnerGS(vc);
 }
 static void shareSettingsChangedGS(void){
-    for(UIView *owner in shareManagedGS().allObjects)queueShareGS(owner);
+    for(id owner in shareOwnersGS().allObjects){
+        if([owner isKindOfClass:UIViewController.class])shareApplyTreeGS([(UIViewController *)owner viewIfLoaded],owner);
+        else if([owner isKindOfClass:UIView.class])shareApplyTreeGS((UIView *)owner,owner);
+    }
 }

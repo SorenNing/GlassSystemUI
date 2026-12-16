@@ -2,9 +2,17 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <notify.h>
+#import <QuartzCore/QuartzCore.h>
+
+extern "C" void *GSCreatePlatter(void);
+extern "C" void GSConfigurePlatter(void *pointer,double radius,double transparency,double glow,double shade,double shadow);
+
 static NSDictionary *prefs;
 static NSString *bundle;
 static BOOL excluded;
+static NSMutableDictionary<NSString *,NSNumber *> *gsLogStamp;
+static NSUInteger gsLogPending;
+
 static void reloadGS(void){
     NSString *domain=@"com.ning.glasssystemui";
     prefs=[[[NSUserDefaults alloc] initWithSuiteName:domain] persistentDomainForName:domain] ?: @{};
@@ -15,9 +23,61 @@ static void reloadGS(void){
 static BOOL GSOn(NSString *key){
     return !excluded && !UIAccessibilityIsReduceTransparencyEnabled() && [prefs[@"Enabled"] ?: @YES boolValue] && [prefs[key] ?: @YES boolValue];
 }
+static BOOL GSDiagOn(void){
+    return !excluded && [prefs[@"Diagnostics"] ?: @NO boolValue];
+}
+static void GSLog(NSString *mod,NSString *reason,NSString *detail){
+    if(!GSDiagOn())return;
+    CFTimeInterval now=CACurrentMediaTime();
+    if(!gsLogStamp)gsLogStamp=[NSMutableDictionary dictionary];
+    NSString *dedupKey=[NSString stringWithFormat:@"%@|%@",mod ?: @"-",reason ?: @"-"];
+    NSNumber *prev=gsLogStamp[dedupKey];
+    if(prev && (now-prev.doubleValue)<2.0)return;
+    gsLogStamp[dedupKey]=@(now);
+    if(gsLogPending>=6)return;
+    gsLogPending++;
+    NSDateFormatter *fmt=[[NSDateFormatter alloc] init];
+    fmt.dateFormat=@"HH:mm:ss";
+    NSString *line=[NSString stringWithFormat:@"[%@] %@ %@ reason=%@ %@",[fmt stringFromDate:[NSDate date]],bundle ?: @"?",mod ?: @"-",reason ?: @"-",detail ?: @""];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:@"com.ning.glasssystemui"];
+        NSArray *existing=[d arrayForKey:@"DiagnosticLogs"];
+        NSMutableArray *list=[existing isKindOfClass:NSArray.class]?[existing mutableCopy]:[NSMutableArray array];
+        [list addObject:line];
+        if(list.count>120)[list removeObjectsInRange:NSMakeRange(0,list.count-120)];
+        [d setObject:list forKey:@"DiagnosticLogs"];
+        [d synchronize];
+        dispatch_async(dispatch_get_main_queue(),^{if(gsLogPending>0)gsLogPending--;});
+    });
+}
+static BOOL gsEffectMatchesGS(UIVisualEffect *a,UIVisualEffect *b){
+    return a==b || (a && b && [a isEqual:b]);
+}
+@interface GSUBreakerState : NSObject
+@property(nonatomic) CFTimeInterval windowStart;
+@property(nonatomic) NSUInteger count;
+@property(nonatomic) BOOL tripped;
+@end
+@implementation GSUBreakerState
+@end
+static BOOL gsCircuitCheckGS(id target,const void *key,NSUInteger limit,CFTimeInterval windowSec,NSString *mod){
+    if(!target)return NO;
+    GSUBreakerState *st=objc_getAssociatedObject(target,key);
+    if(!st){st=[GSUBreakerState new];objc_setAssociatedObject(target,key,st,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    if(st.tripped)return NO;
+    CFTimeInterval now=CACurrentMediaTime();
+    if(st.windowStart<=0 || (now-st.windowStart)>windowSec){
+        st.windowStart=now;st.count=1;return YES;
+    }
+    st.count++;
+    if(st.count>limit){
+        st.tripped=YES;
+        GSLog(mod,@"circuit-break",[NSString stringWithFormat:@"cls=%@ count=%lu",NSStringFromClass([target class]),(unsigned long)st.count]);
+        return NO;
+    }
+    return YES;
+}
 static UIBlurEffect *gsNativeBlurEffectGS(void){
-    // Direct same-instance native blur replacement. Never inserts an overlay
-    // platter, never hides native backgrounds, and never guesses private recipes.
     static UIBlurEffect *effect;static dispatch_once_t once;
     dispatch_once(&once,^{effect=[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];});
     return effect;
@@ -25,6 +85,25 @@ static UIBlurEffect *gsNativeBlurEffectGS(void){
 static UIView *ancestorGS(UIView *v,Class cls){
     for(;v;v=v.superview)if([v isKindOfClass:cls])return v;
     return nil;
+}
+static char gsPlatterKey;
+static UIView *GSSharePlatter(UIView *host,CGRect frame,CGFloat radius){
+    if(!host)return nil;
+    UIView *glass=objc_getAssociatedObject(host,&gsPlatterKey);
+    if(!glass){
+        glass=(__bridge_transfer UIView *)GSCreatePlatter();
+        glass.userInteractionEnabled=NO;
+        objc_setAssociatedObject(host,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if(glass.superview!=host){
+        [glass removeFromSuperview];
+        [host insertSubview:glass atIndex:0];
+    }else if(host.subviews.firstObject!=glass){
+        [host sendSubviewToBack:glass];
+    }
+    if(!CGRectEqualToRect(glass.frame,frame))glass.frame=frame;
+    GSConfigurePlatter((__bridge void *)glass,radius,0.12,0.55,0.22,0.20);
+    return glass;
 }
 #include "Navigation.inc"
 #include "Search.inc"
@@ -52,6 +131,16 @@ static void afterBoolGS(Class c,SEL sel,void (^action)(id)){
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(id view,BOOL value){((void(*)(id,SEL,BOOL))orig)(view,sel,value);action(view);});
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
+static void hookPresentGS(void){
+    SEL sel=@selector(presentViewController:animated:completion:);
+    if(!claimHookGS(UIViewController.class,sel,5))return;
+    Method m=class_getInstanceMethod(UIViewController.class,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(UIViewController *selfVC,UIViewController *presented,BOOL animated,void (^completion)(void)){
+        prepareShareGS(presented);
+        ((void(*)(id,SEL,UIViewController *,BOOL,void (^)(void)))orig)(selfVC,sel,presented,animated,completion);
+    });
+    class_replaceMethod(UIViewController.class,sel,next,method_getTypeEncoding(m));
 }
 static void installPhotoNavGS(void){
     static BOOL installed=NO;static id listener;
@@ -119,6 +208,8 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+            GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         afterLayoutGS(UISearchTextField.class,@selector(layoutSubviews),^(id f){GSField(f);});
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});
         if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return;}
@@ -134,6 +225,7 @@ static void installGS(void){
         afterBoolGS(UISearchController.class,@selector(setActive:),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(viewDidAppear:),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(viewDidDisappear:),^(id sc){searchControllerGS(sc);});
+        hookPresentGS();
         afterLayoutGS(UIActivityViewController.class,@selector(viewDidLayoutSubviews),^(id vc){shareActivityGS(vc);});
         afterBoolGS(UIActivityViewController.class,@selector(viewDidDisappear:),^(UIViewController *vc){shareDetachGS(vc);});
         installShareGS();

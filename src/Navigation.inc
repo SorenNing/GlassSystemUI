@@ -33,7 +33,7 @@ static void releaseNavMaterialGS(GSUNavMaterial *material);
 @end
 @implementation GSUNavOwner
 @end
-static char navStateKey,navQueuedKey,navOwnerKey,navMaterialKey;
+static char navStateKey,navQueuedKey,navOwnerKey,navMaterialKey,navBreakerKey;
 static NSHashTable<UIView *> *navManagedGS(void){
     static NSHashTable<UIView *> *owners;static dispatch_once_t once;
     dispatch_once(&once,^{owners=[NSHashTable weakObjectsHashTable];});
@@ -48,8 +48,6 @@ static BOOL navRectGS(CGRect r){
 }
 static BOOL navVisibleGS(UIView *v){
     UIWindow *window=v.window;if(!window)return NO;
-    // A negative LOCAL origin is not an offscreen test. Clip only in the
-    // common window space, and only where native ancestors actually clip.
     CGRect r=[v convertRect:v.bounds toView:window];
     if(!navRectGS(r))return NO;
     for(UIView *p=v;p;p=p.superview){
@@ -80,9 +78,7 @@ static void trackNavGS(UIView *view,UIView *owner){
 }
 static void releaseNavMaterialGS(GSUNavMaterial *material){
     UIVisualEffectView *view=material.view;
-    // Restore only our own assignment. A later UIKit/app effect (including nil
-    // or vibrancy) wins; never clobber it with an obsolete captured baseline.
-    if(view && view.effect==material.applied && view.effect!=material.original){
+    if(view && gsEffectMatchesGS(view.effect,material.applied) && !gsEffectMatchesGS(view.effect,material.original)){
         [UIView performWithoutAnimation:^{view.effect=material.original;}];
     }
     if(view && objc_getAssociatedObject(view,&navMaterialKey)==material)
@@ -96,14 +92,12 @@ static void restoreNavGS(UIView *owner){
     [state.materials removeAllObjects];
     objc_setAssociatedObject(owner,&navStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
-static void applyNavMaterialGS(UIVisualEffectView *view,UIView *root,UIView *owner,GSUNavState *__strong *state){
+static void applyNavMaterialGS(UIVisualEffectView *view,UIView *root,UIView *owner,GSUNavState *__strong *state,NSUInteger *hits){
     GSUNavMaterial *m=objc_getAssociatedObject(view,&navMaterialKey);
     if(m && (m.owner!=owner || m.root!=root || m.parent!=view.superview || m.rootParent!=root.superview)){
         releaseNavMaterialGS(m);m=nil;
     }
     UIVisualEffect *current=view.effect;
-    // An effectless placeholder is not an existing material. Do not invent
-    // one, and do not replace a foreground UIVibrancyEffect or unknown effect.
     if(![current isKindOfClass:UIBlurEffect.class])return;
     if(!*state){
         *state=[GSUNavState new];(*state).parent=owner.superview;(*state).window=owner.window;
@@ -115,26 +109,33 @@ static void applyNavMaterialGS(UIVisualEffectView *view,UIView *root,UIView *own
         m.parent=view.superview;m.rootParent=root.superview;m.original=current;
         objc_setAssociatedObject(view,&navMaterialKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [(*state).materials addObject:m];
-    }else if(current!=m.applied){
-        // UIKit changed its native recipe while enabled: capture the new
-        // baseline before reapplying, so disable/reuse restores the latest one.
+    }else if(!gsEffectMatchesGS(current,m.applied)){
         m.original=current;
     }
     m.seen=YES;
-    if(current==m.applied)return; // unchanged layout: zero effect assignments
+    if(hits)(*hits)++;
+    if(gsEffectMatchesGS(current,m.applied))return;
     UIBlurEffect *replacement=gsNativeBlurEffectGS();
-    if(current!=replacement)[UIView performWithoutAnimation:^{view.effect=replacement;}];
-    m.applied=view.effect; // read back the setter's retained/copied instance
+    if(!gsEffectMatchesGS(current,replacement))[UIView performWithoutAnimation:^{view.effect=replacement;}];
+    m.applied=view.effect;
     trackNavGS(view,owner);
 }
-static void scanNavMaterialGS(UIView *view,UIView *root,UIView *owner,GSUNavState *__strong *state,NSInteger depth){
+static void scanNavMaterialGS(UIView *view,UIView *root,UIView *owner,GSUNavState *__strong *state,NSInteger depth,NSUInteger *hits,NSMutableArray<NSString *> *seenClasses){
     if(!view || depth<=0 || view.hidden || view.alpha<.02)return;
-    if([view isKindOfClass:UIVisualEffectView.class]){
-        if(navVisibleGS(view))applyNavMaterialGS((UIVisualEffectView *)view,root,owner,state);
-        return; // never descend into an effect's content/vibrancy/foreground
+    if(seenClasses && seenClasses.count<6){
+        NSString *desc=[NSString stringWithFormat:@"%@(a=%.1f)",NSStringFromClass(view.class),view.alpha];
+        [seenClasses addObject:desc];
     }
-    if([view isKindOfClass:UIControl.class] || [view isKindOfClass:UILabel.class] || [view isKindOfClass:UIImageView.class])return;
-    for(UIView *child in view.subviews)scanNavMaterialGS(child,root,owner,state,depth-1);
+    if([view isKindOfClass:UIVisualEffectView.class]){
+        UIVisualEffectView *vev=(UIVisualEffectView *)view;
+        if(seenClasses && seenClasses.count<8)
+            [seenClasses addObject:[NSString stringWithFormat:@"vev:%@",vev.effect?NSStringFromClass(vev.effect.class):@"nil"]];
+        if(navVisibleGS(view))applyNavMaterialGS(vev,root,owner,state,hits);
+        return;
+    }
+    if([view isKindOfClass:UIControl.class] || [view isKindOfClass:UILabel.class] ||
+       [view isKindOfClass:UIImageView.class] || [view isKindOfClass:UITextField.class])return;
+    for(UIView *child in view.subviews)scanNavMaterialGS(child,root,owner,state,depth-1,hits,seenClasses);
 }
 static GSUNavState *beginNavGS(UIView *owner){
     GSUNavState *state=objc_getAssociatedObject(owner,&navStateKey);
@@ -143,22 +144,31 @@ static GSUNavState *beginNavGS(UIView *owner){
     return state;
 }
 static void pruneNavGS(UIView *owner,GSUNavState *state){
-    for(NSUInteger i=state.materials.count;i>0;i--){
-        GSUNavMaterial *m=state.materials[i-1];
-        if(!m.seen){releaseNavMaterialGS(m);[state.materials removeObjectAtIndex:i-1];}
+    if(!state)return;
+    NSMutableArray<GSUNavMaterial *> *kept=[NSMutableArray array];
+    for(GSUNavMaterial *m in state.materials){
+        if(m.seen && m.view && m.view.window==owner.window && m.owner==owner && m.parent==m.view.superview && m.rootParent==m.root.superview)[kept addObject:m];
+        else releaseNavMaterialGS(m);
     }
-    if(state && !state.materials.count)objc_setAssociatedObject(owner,&navStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    state.materials=kept;
+    if(!kept.count)objc_setAssociatedObject(owner,&navStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static void renderNavGS(UINavigationBar *bar){
-    if(!bar.window || !GSOn(@"Navigation") || shareBranch(bar) || !navVisibleGS(bar)){restoreNavGS(bar);return;}
+    if(!bar || !GSOn(@"Navigation") || shareBranch(bar) || !navVisibleGS(bar)){restoreNavGS(bar);return;}
+    if(!gsCircuitCheckGS(bar,&navBreakerKey,24,1.0,@"nav")){restoreNavGS(bar);return;}
     GSUNavState *state=beginNavGS(bar);
+    NSUInteger hits=0;NSUInteger bgCount=0;
+    NSMutableArray<NSString *> *seen=GSDiagOn()?[NSMutableArray array]:nil;
     for(UIView *branch in bar.subviews){
-        // Only the EXISTING native background. _UINavigationBarContentView,
-        // 42/65x44 button hit areas, titles, images and masks are untouched.
         if(![branch isKindOfClass:NSClassFromString(@"_UIBarBackground")])continue;
-        trackNavGS(branch,bar);scanNavMaterialGS(branch,branch,bar,&state,8);
+        bgCount++;
+        trackNavGS(branch,bar);scanNavMaterialGS(branch,branch,bar,&state,8,&hits,seen);
     }
     pruneNavGS(bar,state);
+    if(GSDiagOn()){
+        GSLog(@"nav",hits?@"applied":(bgCount?@"no-blur-in-bg":@"no-bar-bg"),
+            [NSString stringWithFormat:@"bg=%lu hits=%lu seen=[%@]",(unsigned long)bgCount,(unsigned long)hits,[seen componentsJoinedByString:@","]]);
+    }
 }
 static BOOL photoNavContextGS(UIView *button){
     if(![bundle isEqual:@"com.apple.mobileslideshow"] || ancestorGS(button,UINavigationBar.class))return NO;
@@ -169,19 +179,28 @@ static BOOL photoNavContextGS(UIView *button){
     }
     return NO;
 }
-static void scanPhotoNavGS(UIView *view,UIView *button,GSUNavState *__strong *state,NSInteger depth){
+static void scanPhotoNavGS(UIView *view,UIView *button,GSUNavState *__strong *state,NSInteger depth,NSUInteger *hits,NSMutableArray<NSString *> *seen){
     if(!view || depth<=0 || view.hidden || view.alpha<.02)return;
     if([view isKindOfClass:NSClassFromString(@"_UISystemBackgroundView")]){
-        trackNavGS(view,button);scanNavMaterialGS(view,view,button,state,8);return;
+        trackNavGS(view,button);scanNavMaterialGS(view,view,button,state,8,hits,seen);return;
     }
     if(view!=button && ([view isKindOfClass:UIControl.class] || [view isKindOfClass:UILabel.class] ||
         [view isKindOfClass:UIImageView.class] || [view isKindOfClass:UIVisualEffectView.class]))return;
-    for(UIView *child in view.subviews)scanPhotoNavGS(child,button,state,depth-1);
+    for(UIView *child in view.subviews)scanPhotoNavGS(child,button,state,depth-1,hits,seen);
 }
 static void renderPhotoNavGS(UIView *button){
     if(![button isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")] ||
         !photoNavContextGS(button) || !GSOn(@"Navigation") || !navVisibleGS(button)){restoreNavGS(button);return;}
-    GSUNavState *state=beginNavGS(button);scanPhotoNavGS(button,button,&state,8);pruneNavGS(button,state);
+    if(!gsCircuitCheckGS(button,&navBreakerKey,24,1.0,@"nav-photo")){restoreNavGS(button);return;}
+    GSUNavState *state=beginNavGS(button);
+    NSUInteger hits=0;
+    NSMutableArray<NSString *> *seen=GSDiagOn()?[NSMutableArray array]:nil;
+    scanPhotoNavGS(button,button,&state,8,&hits,seen);
+    pruneNavGS(button,state);
+    if(GSDiagOn()){
+        GSLog(@"nav-photo",hits?@"applied":@"no-blur",
+            [NSString stringWithFormat:@"hits=%lu seen=[%@]",(unsigned long)hits,[seen componentsJoinedByString:@","]]);
+    }
 }
 static void queueNavGS(UIView *owner){
     if(!owner || objc_getAssociatedObject(owner,&navQueuedKey))return;
@@ -198,7 +217,7 @@ static void navGS(UIView *view){
     if(!view)return;
     UIView *photo=ancestorGS(view,NSClassFromString(@"PXCuratedLibraryOverlayButton"));
     UIView *owner=photo ?: ancestorGS(view,UINavigationBar.class);
-    trackNavGS(view,owner); // also queues the OLD owner after reuse/reparent
+    trackNavGS(view,owner);
     if(!owner)return;
     NSHashTable<UIView *> *owners=navManagedGS();
     if(![owners containsObject:owner])[owners addObject:owner];

@@ -1,6 +1,6 @@
 // Existing native material only. No replacement view, hidden background, or
 // guessed MTMaterialView recipe. Public blur is not the GlassPlatter renderer.
-static char fieldKey,gsLibraryKey,gsDockSource;
+static char fieldKey,gsLibraryKey,gsDockSource,gsSearchBreakerKey;
 static void GSField(UITextField *field);
 // GS_SEARCH_GEOMETRY_BEGIN
 static BOOL gsSearchFiniteGS(CGRect r){
@@ -48,7 +48,8 @@ static BOOL gsSearchPureBackgroundGS(UIView *v,NSInteger depth,NSInteger *budget
 - (void)restore {
     for(UIVisualEffectView *v in _effects.keyEnumerator.allObjects){
         GSUNativeSearchEffect *s=[_effects objectForKey:v];
-        if(v.effect==s.applied && v.effect!=s.original)[UIView performWithoutAnimation:^{v.effect=s.original;}];
+        if(gsEffectMatchesGS(v.effect,s.applied) && !gsEffectMatchesGS(v.effect,s.original))
+            [UIView performWithoutAnimation:^{v.effect=s.original;}];
     }
     [_effects removeAllObjects];
 }
@@ -58,7 +59,8 @@ static BOOL gsSearchPureBackgroundGS(UIView *v,NSInteger depth,NSInteger *budget
     void (^cleanup)(void)=^{
         for(UIVisualEffectView *v in copy.keyEnumerator.allObjects){
             GSUNativeSearchEffect *s=[copy objectForKey:v];
-            if(v.effect==s.applied && v.effect!=s.original)[UIView performWithoutAnimation:^{v.effect=s.original;}];
+            if(gsEffectMatchesGS(v.effect,s.applied) && !gsEffectMatchesGS(v.effect,s.original))
+                [UIView performWithoutAnimation:^{v.effect=s.original;}];
         }
     };
     if(NSThread.isMainThread)cleanup();
@@ -79,19 +81,21 @@ static void gsTrackSearchFieldGS(UITextField *field){
     NSHashTable<UITextField *> *fields=gsSearchFieldsGS();
     if(field && ![fields containsObject:field])[fields addObject:field];
 }
-static void gsCollectSearchEffectsGS(UIView *node,UITextField *field,BOOL library,BOOL fieldBranch,UIView *materialRoot,NSInteger depth,NSInteger *budget,NSHashTable<UIVisualEffectView *> *matches){
+static void gsCollectSearchEffectsGS(UIView *node,UITextField *field,BOOL library,BOOL fieldBranch,UIView *materialRoot,NSInteger depth,NSInteger *budget,NSHashTable<UIVisualEffectView *> *matches,NSMutableArray<NSString *> *seen){
     if(!node || depth<0 || --*budget<0 || node==field || node==field.leftView || node==field.rightView || [field isDescendantOfView:node] || node.hidden || node.alpha<.02)return;
     BOOL same=gsSearchFieldRectGS([node convertRect:node.bounds toView:field],field.bounds);
+    if(seen && same && seen.count<8){
+        [seen addObject:[NSString stringWithFormat:@"%@(%.0fx%.0f)",NSStringFromClass(node.class),node.bounds.size.width,node.bounds.size.height]];
+    }
     if(gsSearchNamedBackgroundGS(node) && same)fieldBranch=YES;
     if(gsSearchKindGS(node,@"MTMaterialView") && same && [node isDescendantOfView:field])materialRoot=node;
     if(same && [node isKindOfClass:UIVisualEffectView.class] && (library?materialRoot!=nil:fieldBranch)){
         NSInteger pureBudget=32;
         UIVisualEffectView *effect=(UIVisualEffectView *)node;
-        // A nil/vibrancy effect is not an identified native blur background.
         if([effect.effect isKindOfClass:UIBlurEffect.class] && gsSearchPureBackgroundGS(node,6,&pureBudget))[matches addObject:effect];
     }
     if([node isKindOfClass:UIControl.class] || [node isKindOfClass:UILabel.class] || [node isKindOfClass:UITextView.class])return;
-    for(UIView *s in node.subviews){if(*budget<=0)break;gsCollectSearchEffectsGS(s,field,library,fieldBranch,materialRoot,depth-1,budget,matches);}
+    for(UIView *s in node.subviews){if(*budget<=0)break;gsCollectSearchEffectsGS(s,field,library,fieldBranch,materialRoot,depth-1,budget,matches,seen);}
 }
 static UIView *gsLibraryHost(UIView *field){
     for(UIView *v=field;v;v=v.superview)
@@ -106,41 +110,50 @@ static BOOL gsLibraryRootGS(UIView *bar){
 static UITextField *gsLibraryField(UIView *v,NSInteger depth,NSInteger *budget){
     if(!v || depth<0 || --*budget<0)return nil;
     if([v isKindOfClass:UITextField.class] && gsSearchKindGS(v,@"SBHSearchTextField") && [v.accessibilityIdentifier isEqual:@"dewey-search-field"])return (UITextField *)v;
-    for(UIView *s in v.subviews){if(*budget<=0)break;UITextField *f=gsLibraryField(s,depth-1,budget);if(f)return f;}
+    for(UIView *s in v.subviews){UITextField *f=gsLibraryField(s,depth-1,budget);if(f)return f;}
     return nil;
 }
 static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *context,BOOL library){
+    if(!gsCircuitCheckGS(field,&gsSearchBreakerKey,24,1.0,library?@"search-lib":@"search")){
+        gsRestoreSearchFieldGS(field);return nil;
+    }
     GSUNativeSearchState *state=objc_getAssociatedObject(field,&fieldKey);
-    if(state && (state.parent!=field.superview || state.window!=field.window || state.context!=context)){gsRestoreSearchFieldGS(field);state=nil;}
+    if(state && (state.parent!=field.superview || state.window!=field.window || state.context!=context)){
+        [state restore];state=nil;objc_setAssociatedObject(field,&fieldKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSHashTable<UIVisualEffectView *> *matches=[NSHashTable weakObjectsHashTable];
+    NSMutableArray<NSString *> *seen=GSDiagOn()?[NSMutableArray array]:nil;
+    NSInteger budget=128;
+    for(UIView *s in field.subviews){if(budget<=0)break;gsCollectSearchEffectsGS(s,field,library,NO,nil,6,&budget,matches,seen);}
+    if(!library && context && context!=field && ![context isKindOfClass:UIWindow.class]){
+        for(UIView *s in context.subviews){if(budget<=0)break;gsCollectSearchEffectsGS(s,field,NO,NO,nil,4,&budget,matches,seen);}
+    }
+    if(GSDiagOn()){
+        GSLog(library?@"search-lib":@"search",matches.count?@"applied":@"no-vev-blur",
+            [NSString stringWithFormat:@"fld=%@ hits=%lu seen=[%@]",NSStringFromClass(field.class),(unsigned long)matches.count,[seen componentsJoinedByString:@","]]);
+    }
+    if(!matches.count){
+        if(state)gsRestoreSearchFieldGS(field);
+        return nil;
+    }
     if(!state){
-        state=[GSUNativeSearchState new];state.field=field;state.parent=field.superview;state.context=context;state.window=field.window;
+        state=[GSUNativeSearchState new];state.field=field;state.parent=field.superview;
+        state.window=field.window;state.context=context;
         objc_setAssociatedObject(field,&fieldKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    NSHashTable<UIVisualEffectView *> *matches=[NSHashTable hashTableWithOptions:NSPointerFunctionsStrongMemory|NSPointerFunctionsObjectPointerPersonality];
-    NSInteger budget=96;
-    for(UIView *s in field.subviews){if(budget<=0)break;gsCollectSearchEffectsGS(s,field,library,YES,nil,7,&budget,matches);}
-    if(!library){
-        UIView *branch=field;
-        for(NSInteger n=0;context && branch!=context && branch.superview && n<6 && budget>0;n++){
-            for(UIView *s in branch.superview.subviews){if(budget<=0)break;if(s!=branch)gsCollectSearchEffectsGS(s,field,NO,NO,nil,6,&budget,matches);}
-            branch=branch.superview;
-        }
-    }
-    // Each carrier is restored independently, including the two Settings field
-    // backgrounds if (and only if) they actually contain visible native blurs.
     for(UIVisualEffectView *v in state.effects.keyEnumerator.allObjects)if(![matches containsObject:v]){
         GSUNativeSearchEffect *s=[state.effects objectForKey:v];
-        if(v.effect==s.applied && v.effect!=s.original)[UIView performWithoutAnimation:^{v.effect=s.original;}];
+        if(gsEffectMatchesGS(v.effect,s.applied) && !gsEffectMatchesGS(v.effect,s.original))
+            [UIView performWithoutAnimation:^{v.effect=s.original;}];
         [state.effects removeObjectForKey:v];
     }
     for(UIVisualEffectView *v in matches){
         GSUNativeSearchEffect *s=[state.effects objectForKey:v];
-        if(s && v.effect==s.applied)continue;
+        if(s && gsEffectMatchesGS(v.effect,s.applied))continue;
         if(!s){s=[GSUNativeSearchEffect new];[state.effects setObject:s forKey:v];}
         s.original=v.effect;
-        // UIKit's documented same-instance setter; no private recipe constants.
         UIBlurEffect *replacement=gsNativeBlurEffectGS();
-        if(v.effect!=replacement)[UIView performWithoutAnimation:^{v.effect=replacement;}];
+        if(!gsEffectMatchesGS(v.effect,replacement))[UIView performWithoutAnimation:^{v.effect=replacement;}];
         s.applied=v.effect;
     }
     return state;

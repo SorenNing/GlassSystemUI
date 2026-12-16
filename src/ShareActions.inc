@@ -1,42 +1,110 @@
-// Direct native material replacement for ShareSheet action cells only.
-// Never insert overlays, hide native labels/images, or mutate layout classes.
-static void shareScanCellSystemBgGS(UIView *view,UIView *root,UIView *owner,GSUShareState *__strong *state,NSInteger depth,NSInteger *budget){
-    if(!view || depth<=0 || --*budget<0 || view.hidden || view.alpha<.02 || shareRemoteGS(view))return;
-    if([view isKindOfClass:UIVisualEffectView.class]){
-        if(shareVisibleGS(view))applyShareMaterialGS((UIVisualEffectView *)view,root,owner,state);
-        return;
+// Optimized 0.1.0 local horizontal quick-actions row for ShareSheet:
+// transparent background (no opaque background slab),
+// compact height feedback to GSUCard, and native action dispatch.
+static char shareActionKey,shareExpandedKey,shareCompactHeightKey;
+static void shareNotifyCardLayoutGS(UIViewController *vc);
+static UIView *shareFindGS(UIView *v,Class cls,int depth){
+    if(!v)return nil;
+    if([v isKindOfClass:cls])return v;
+    if(depth>0)for(UIView *s in v.subviews){UIView *hit=shareFindGS(s,cls,depth-1);if(hit)return hit;}
+    return nil;
+}
+static UIViewController *shareActivityOwnerGS(UIViewController *vc){
+    for(UIViewController *cur=vc;cur;cur=cur.parentViewController){
+        if([cur isKindOfClass:UIActivityViewController.class])return cur;
     }
-    if([view isKindOfClass:UIControl.class] || [view isKindOfClass:UILabel.class] || [view isKindOfClass:UIImageView.class])return;
-    for(UIView *child in view.subviews){
-        if(*budget<=0)break;
-        shareScanCellSystemBgGS(child,root,owner,state,depth-1,budget);
+    return vc;
+}
+static void shareActionsClearGS(UIViewController *vc){
+    UIView *old=objc_getAssociatedObject(vc,&shareActionKey);
+    if(old){[old removeFromSuperview];objc_setAssociatedObject(vc,&shareActionKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    UIViewController *owner=shareActivityOwnerGS(vc);
+    if(objc_getAssociatedObject(owner,&shareCompactHeightKey)){
+        objc_setAssociatedObject(owner,&shareCompactHeightKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        shareNotifyCardLayoutGS(owner);
     }
 }
-static void shareScanCellGS(UIView *view,UIView *cell,GSUShareState *__strong *state,NSInteger depth,NSInteger *budget){
-    if(!view || depth<=0 || --*budget<0 || view.hidden || view.alpha<.02 || shareRemoteGS(view))return;
-    if(shareClassGS(view,@"_UISystemBackgroundView")){
-        shareScanCellSystemBgGS(view,view,cell,state,6,budget);
-        return;
+static void shareActionsGS(UIViewController *vc){
+    UIView *root=vc.viewIfLoaded;
+    UIView *old=objc_getAssociatedObject(vc,&shareActionKey);
+    UIViewController *owner=shareActivityOwnerGS(vc);
+    if(!GSOn(@"Share") || !GSOn(@"Layout") || !root.window || UIAccessibilityIsVoiceOverRunning() ||
+       objc_getAssociatedObject(owner,&shareExpandedKey) || shareHasRemoteGS(root,5)){
+        shareActionsClearGS(vc);return;
     }
-    if(view!=cell && ([view isKindOfClass:UIControl.class] || [view isKindOfClass:UILabel.class] ||
-        [view isKindOfClass:UIImageView.class] || [view isKindOfClass:UIVisualEffectView.class]))return;
-    for(UIView *child in view.subviews){
-        if(*budget<=0)break;
-        shareScanCellGS(child,cell,state,depth-1,budget);
+    Class actionCls=NSClassFromString(@"UIActivityActionCell");
+    Class groupCls=NSClassFromString(@"UIActivityActionGroupCell");
+    UIView *sample=shareFindGS(root,actionCls,8) ?: shareFindGS(root,groupCls,8);
+    UICollectionView *cv=(UICollectionView *)ancestorGS(sample,UICollectionView.class);
+    if(!cv || !shareCollectionTargetGS(cv) || cv.delegate!=(id)vc || cv.dragging || cv.decelerating || root.bounds.size.width<300){
+        [old removeFromSuperview];return;
     }
-}
-static void renderShareCellGS(UICollectionViewCell *cell){
-    if(!shareNativeGroupGS(cell) || !cell.window || !GSOn(@"Share") || !shareVisibleGS(cell)){
-        restoreShareGS(cell);return;
+    NSMutableArray<NSIndexPath *> *paths=[NSMutableArray array];
+    for(NSIndexPath *p in cv.indexPathsForVisibleItems){
+        UICollectionViewCell *c=[cv cellForItemAtIndexPath:p];
+        if((actionCls && [c isKindOfClass:actionCls]) || (groupCls && [c isKindOfClass:groupCls]))[paths addObject:p];
     }
-    GSUShareState *state=beginShareGS(cell);
-    NSInteger budget=48;
-    shareScanCellGS(cell,cell,&state,5,&budget);
-    pruneShareGS(cell,state);
-}
-static void shareCellGS(UICollectionViewCell *cell){
-    if(!shareNativeGroupGS(cell))return;
-    NSHashTable<UIView *> *owners=shareManagedGS();
-    if(![owners containsObject:cell])[owners addObject:cell];
-    queueShareGS(cell);
+    [paths sortUsingSelector:@selector(compare:)];
+    if(!paths.count || [paths.firstObject item]!=0){[old removeFromSuperview];return;}
+    UICollectionViewCell *firstCell=[cv cellForItemAtIndexPath:paths.firstObject];
+    CGFloat y=CGRectGetMinY([firstCell convertRect:firstCell.bounds toView:root]);
+    if(y<100 || root.bounds.size.height-y<100){[old removeFromSuperview];return;}
+    CGFloat rowH=110.0;
+    CGRect frame=CGRectMake(0,y,root.bounds.size.width,rowH);
+    CGFloat compactH=y+118.0;
+    NSNumber *prevCompact=objc_getAssociatedObject(owner,&shareCompactHeightKey);
+    if(!prevCompact || fabs(prevCompact.doubleValue-compactH)>2.0){
+        objc_setAssociatedObject(owner,&shareCompactHeightKey,@(compactH),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        shareNotifyCardLayoutGS(owner);
+    }
+    if(old.superview && CGRectEqualToRect(old.frame,frame))return;
+    [old removeFromSuperview];
+    UIView *row=[[UIView alloc] initWithFrame:frame];
+    row.backgroundColor=UIColor.clearColor;
+    NSInteger count=MIN(3,(NSInteger)paths.count);
+    CGFloat w=frame.size.width/(count+1);
+    __weak UIViewController *weakVC=vc;
+    __weak UIViewController *weakOwner=owner;
+    __weak UICollectionView *list=cv;
+    __weak UIView *weakRow=row;
+    for(NSInteger i=0;i<=count;i++){
+        NSIndexPath *p=i<count?paths[i]:nil;
+        UICollectionViewCell *cell=p?[cv cellForItemAtIndexPath:p]:nil;
+        UILabel *title=(UILabel *)shareFindGS(cell,UILabel.class,6);
+        NSString *name=p?title.text:@"查看更多";
+        UIImage *icon=p?[(UIImageView *)shareFindGS(cell,UIImageView.class,6) image]:[UIImage systemImageNamed:@"chevron.down"];
+        if(!icon || !name.length || (p && !cell.userInteractionEnabled))return;
+        __weak UICollectionViewCell *original=cell;
+        UIAction *tap=[UIAction actionWithHandler:^(__unused UIAction *sender){
+            UICollectionView *l=list;UIViewController *host=weakVC;UIViewController *top=weakOwner;
+            if(!host || !top)return;
+            UICollectionViewCell *live=p?[l cellForItemAtIndexPath:p]:nil;
+            if(!p || !live || live!=original || l.delegate!=(id)host || !live.userInteractionEnabled || ![[(UILabel *)shareFindGS(live,UILabel.class,6) text] isEqual:name]){
+                objc_setAssociatedObject(top,&shareExpandedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(top,&shareCompactHeightKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [weakRow removeFromSuperview];
+                shareNotifyCardLayoutGS(top);
+                GSLog(@"share",@"expanded",@"user-tapped-more");
+                return;
+            }
+            if([l.delegate respondsToSelector:@selector(collectionView:shouldSelectItemAtIndexPath:)] && ![l.delegate collectionView:l shouldSelectItemAtIndexPath:p])return;
+            if([l.delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)])[l.delegate collectionView:l didSelectItemAtIndexPath:p];
+        }];
+        UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom primaryAction:tap];
+        b.frame=CGRectMake(i*w,2,w,104);b.accessibilityLabel=name;
+        CGFloat d=MIN(60,w-12);
+        GSSharePlatter(b,CGRectMake((w-d)/2,3,d,d),d/2);
+        UIImageView *img=[[UIImageView alloc] initWithImage:icon];
+        img.frame=CGRectMake(w/2-13,d/2-10,26,26);
+        img.contentMode=UIViewContentModeScaleAspectFit;img.tintColor=UIColor.labelColor;
+        [b addSubview:img];
+        UILabel *label=[[UILabel alloc] initWithFrame:CGRectMake(3,d+5,w-6,34)];
+        label.numberOfLines=2;label.font=[UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        label.textAlignment=NSTextAlignmentCenter;label.textColor=UIColor.labelColor;
+        label.text=name;[b addSubview:label];
+        [row addSubview:b];
+    }
+    objc_setAssociatedObject(vc,&shareActionKey,row,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [root addSubview:row];
+    GSLog(@"share",@"actions-row",[NSString stringWithFormat:@"cnt=%ld y=%.0f compact=%.0f",(long)count,y,compactH]);
 }
