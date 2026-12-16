@@ -18,6 +18,7 @@ for name, text in [('nav', nav), ('skin', skin), ('share', share)]:
     assert '.hidden=YES' not in text, name
     assert 'GSPlatterApply(' in text, name
 assert 'backgroundEffects' in nav and 'setBackgroundEffects:' in nav
+assert 'gsNavButtonPlatterRectGS(' in nav and '_UIButtonBarButton' in nav and '_UINavigationBarContentView' in nav
 assert 'GSPlatterRemove(' in nav and 'GSPlatterRemove(' in skin
 
 # 2. Circuit-breaker & diagnostic invariants.
