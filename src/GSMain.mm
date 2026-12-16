@@ -1,12 +1,10 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <notify.h>
-extern "C" void *GSCreatePlatter(void);
-extern "C" void GSConfigurePlatter(void *,double,double,double,double,double);
 static NSDictionary *prefs;
 static NSString *bundle;
 static BOOL excluded;
-static char glassKey;
 static void reloadGS(void){
     NSString *domain=@"com.ning.glasssystemui";
     prefs=[[[NSUserDefaults alloc] initWithSuiteName:domain] persistentDomainForName:domain] ?: @{};
@@ -17,25 +15,12 @@ static void reloadGS(void){
 static BOOL GSOn(NSString *key){
     return !excluded && !UIAccessibilityIsReduceTransparencyEnabled() && [prefs[@"Enabled"] ?: @YES boolValue] && [prefs[key] ?: @YES boolValue];
 }
-static double level(NSString *key,double def){
-    NSNumber *n=prefs[key];return n ? fmin(100,fmax(0,n.doubleValue)) : def;
-}
-static void GSRemove(UIView *v){
-    UIView *g=objc_getAssociatedObject(v,&glassKey);
-    if(g){[g removeFromSuperview];objc_setAssociatedObject(v,&glassKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
-}
-static UIView *gsMaterialGS(UIView *v,CGRect r,CGFloat radius,CGFloat transparency){
-    if(!v || CGRectIsEmpty(r) || !isfinite(r.size.width+r.size.height))return nil;
-    UIView *g=objc_getAssociatedObject(v,&glassKey);
-    if(!g){g=(__bridge_transfer UIView *)GSCreatePlatter();g.userInteractionEnabled=NO;
-        objc_setAssociatedObject(v,&glassKey,g,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
-    if(!CGRectEqualToRect(g.frame,r))g.frame=r;
-    if(g.superview!=v)[v insertSubview:g atIndex:0];
-    GSConfigurePlatter((__bridge void *)g,radius,transparency,level(@"Glow",100),level(@"Shade",100),level(@"Shadow",100));
-    return g;
-}
-static UIView *GSGlass(UIView *v,CGRect r,CGFloat radius){
-    return gsMaterialGS(v,r,radius,level(@"Transparency",25));
+static UIBlurEffect *gsNativeBlurEffectGS(void){
+    // Direct same-instance native blur replacement. Never inserts an overlay
+    // platter, never hides native backgrounds, and never guesses private recipes.
+    static UIBlurEffect *effect;static dispatch_once_t once;
+    dispatch_once(&once,^{effect=[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];});
+    return effect;
 }
 static UIView *ancestorGS(UIView *v,Class cls){
     for(;v;v=v.superview)if([v isKindOfClass:cls])return v;
@@ -44,49 +29,114 @@ static UIView *ancestorGS(UIView *v,Class cls){
 #include "Navigation.inc"
 #include "Search.inc"
 #include "Share.inc"
+static char gsHooksKey;
+static BOOL claimHookGS(Class c,SEL sel,NSUInteger arguments){
+    if(!c)return NO;
+    Method m=class_getInstanceMethod(c,sel);
+    if(!m || method_getNumberOfArguments(m)!=arguments)return NO;
+    char *returnType=method_copyReturnType(m);BOOL valid=returnType && returnType[0]=='v';free(returnType);
+    if(!valid)return NO;
+    NSMutableSet *keys=objc_getAssociatedObject(c,&gsHooksKey);
+    if(!keys){keys=[NSMutableSet set];objc_setAssociatedObject(c,&gsHooksKey,keys,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    NSString *key=NSStringFromSelector(sel);if([keys containsObject:key])return NO;
+    [keys addObject:key];return YES;
+}
 static void afterLayoutGS(Class c,SEL sel,void (^action)(id)){
-    Method m=class_getInstanceMethod(c,sel);if(!m)return;
-    IMP orig=method_getImplementation(m);
+    if(!claimHookGS(c,sel,2))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(id view){((void(*)(id,SEL))orig)(view,sel);action(view);});
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
-// ShareSheet can load after the app's first layout. Observe bundle loads only
-// until the real content class is available. Both entry points run on main.
-static void installShareGS(){
-    static id listener;
-    static BOOL installed=NO;
-    if(installed)return;
-    Class content=NSClassFromString(@"UIActivityContentViewController");
-    SEL layout=@selector(viewDidLayoutSubviews);
-    if(content && class_getInstanceMethod(content,layout)){
-        installed=YES;
-        if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}
-        afterLayoutGS(content,layout,^(id vc){shareHostGS(vc);});
-        return;
-    }
-    if(!listener){
-        listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note){
-            dispatch_async(dispatch_get_main_queue(),^{installShareGS();});
-        }];
-    }
+static void afterBoolGS(Class c,SEL sel,void (^action)(id)){
+    if(!claimHookGS(c,sel,3))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(id view,BOOL value){((void(*)(id,SEL,BOOL))orig)(view,sel,value);action(view);});
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
-static void installGS(){
+static void installPhotoNavGS(void){
+    static BOOL installed=NO;static id listener;
+    if(installed)return;
+    Class button=NSClassFromString(@"PXCuratedLibraryOverlayButton");
+    if(button){
+        installed=YES;
+        afterLayoutGS(button,@selector(didMoveToWindow),^(id v){navGS(v);});
+        afterLayoutGS(button,@selector(layoutSubviews),^(id v){navGS(v);});
+        if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;
+    }
+    if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installPhotoNavGS();});}];
+}
+static void installShareGS(void){
+    static id listener;static BOOL contentReady=NO,groupReady=NO,cellReady=NO;
+    if(contentReady && groupReady && cellReady)return;
+    Class content=NSClassFromString(@"UIActivityContentViewController");
+    Class groupCell=NSClassFromString(@"UIActivityActionGroupCell");
+    Class cell=NSClassFromString(@"UIActivityActionCell");
+    if(content && !contentReady){
+        contentReady=YES;
+        afterLayoutGS(content,@selector(viewDidLayoutSubviews),^(id vc){shareHostGS(vc);});
+        afterBoolGS(content,@selector(viewDidDisappear:),^(UIViewController *vc){shareDetachGS(vc);});
+    }
+    if(groupCell && !groupReady){
+        groupReady=YES;
+        afterLayoutGS(groupCell,@selector(didMoveToWindow),^(id view){shareCellGS(view);});
+        afterLayoutGS(groupCell,@selector(layoutSubviews),^(id view){shareCellGS(view);});
+    }
+    if(cell && !cellReady){
+        cellReady=YES;
+        afterLayoutGS(cell,@selector(didMoveToWindow),^(id view){shareCellGS(view);});
+        afterLayoutGS(cell,@selector(layoutSubviews),^(id view){shareCellGS(view);});
+    }
+    if(contentReady && groupReady && cellReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
+    if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note){dispatch_async(dispatch_get_main_queue(),^{installShareGS();});}];
+}
+static void installLibraryGS(void){
+    static BOOL barReady=NO,fieldReady=NO;static id listener;
+    if(barReady && fieldReady)return;
+    Class bar=NSClassFromString(@"SBHSearchBar");
+    Class field=NSClassFromString(@"SBHSearchTextField");
+    if(bar && !barReady){
+        barReady=YES;
+        afterLayoutGS(bar,@selector(layoutSubviews),^(UIView *v){libraryGS(v,nil);});
+        afterLayoutGS(bar,@selector(didMoveToWindow),^(UIView *v){libraryGS(v,nil);});
+    }
+    if(field && !fieldReady){
+        fieldReady=YES;
+        afterLayoutGS(field,@selector(layoutSubviews),^(UITextField *f){GSField(f);});
+        afterLayoutGS(field,@selector(didMoveToWindow),^(UITextField *f){GSField(f);});
+    }
+    if(barReady && fieldReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
+    if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installLibraryGS();});}];
+}
+static void installGS(void){
     static dispatch_once_t once;
     dispatch_once(&once,^{
         bundle=NSBundle.mainBundle.bundleIdentifier;
         if(!bundle.length)return;
         reloadGS();static int token;
-        notify_register_dispatch("com.ning.glasssystemui.changed",&token,dispatch_get_main_queue(),^(__unused int t){reloadGS();});
+        notify_register_dispatch("com.ning.glasssystemui.changed",&token,dispatch_get_main_queue(),^(__unused int t){
+            reloadGS();
+            navSettingsChangedGS();
+            gsSearchSettingsChangedGS();
+            shareSettingsChangedGS();
+        });
         afterLayoutGS(UISearchTextField.class,@selector(layoutSubviews),^(id f){GSField(f);});
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});
-        if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"])return;
+        if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return;}
         afterLayoutGS(UINavigationBar.class,@selector(didMoveToWindow),^(id v){navGS(v);});
-        afterLayoutGS(NSClassFromString(@"_UIButtonBarButton"),@selector(layoutSubviews),^(id v){navGS(v);});
         afterLayoutGS(UINavigationBar.class,@selector(layoutSubviews),^(id v){navGS(v);});
+        afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(didMoveToWindow),^(id v){navGS(v);});
+        afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(layoutSubviews),^(id v){navGS(v);});
+        if([bundle isEqual:@"com.apple.mobileslideshow"])installPhotoNavGS();
         afterLayoutGS(UISearchBar.class,@selector(didMoveToWindow),^(id v){registerBarGS(v);});
         afterLayoutGS(UISearchBar.class,@selector(layoutSubviews),^(id v){registerBarGS(v);});
         afterLayoutGS(UINavigationController.class,@selector(viewDidLayoutSubviews),^(id n){scheduleDockGS(n);});
+        afterLayoutGS(UISearchController.class,@selector(viewDidLayoutSubviews),^(id sc){searchControllerGS(sc);});
+        afterBoolGS(UISearchController.class,@selector(setActive:),^(id sc){searchControllerGS(sc);});
+        afterBoolGS(UISearchController.class,@selector(viewDidAppear:),^(id sc){searchControllerGS(sc);});
+        afterBoolGS(UISearchController.class,@selector(viewDidDisappear:),^(id sc){searchControllerGS(sc);});
+        afterLayoutGS(UIActivityViewController.class,@selector(viewDidLayoutSubviews),^(id vc){shareActivityGS(vc);});
+        afterBoolGS(UIActivityViewController.class,@selector(viewDidDisappear:),^(UIViewController *vc){shareDetachGS(vc);});
         installShareGS();
     });
 }
-__attribute__((constructor)) static void beginGS(){dispatch_async(dispatch_get_main_queue(),^{installGS();});}
+__attribute__((constructor)) static void beginGS(void){dispatch_async(dispatch_get_main_queue(),^{installGS();});}

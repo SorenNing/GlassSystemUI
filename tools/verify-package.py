@@ -101,7 +101,7 @@ def verify(deb, scheme):
     require(control.get('Architecture') == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), 'Wrong architecture')
     require(control.get('Name') == 'GlassSystemUI' and control.get('Package') == 'com.ning.glasssystemui', 'Wrong package identity')
     require(control.get('Author') == 'Ning' and control.get('Maintainer') == 'Ning', 'Wrong authorship')
-    require(control.get('Version') == '0.1.2', 'Wrong version')
+    require(control.get('Version') == '0.1.3', 'Wrong version')
     depends = 'mobilesubstrate, firmware (>= 17.0), preferenceloader' + (', roothide (>= 0.0.1)' if scheme == 'roothide' else '')
     require(control.get('Depends') == depends and int(control.get('Installed-Size', '0')) > 0, 'Wrong dependencies or size')
     prefix = 'var/jb/' if scheme == 'rootless' else ''
@@ -126,15 +126,15 @@ def verify(deb, scheme):
             and manifest['CFBundleExecutable'] == entry['bundle'] == 'GlassSystemUIPrefs'
             and manifest['NSPrincipalClass'] == entry['detail'] == 'GlassSystemUIPrefsController', 'Invalid bundle metadata')
     items = [i for i in plistlib.loads(files[bundle + 'Root.plist'])['items'] if 'key' in i]
-    require(len(items)==13 and {i['key']:i['default'] for i in items}=={'Enabled': True, 'Search': True, 'Floating': True, 'Library': True, 'Spotlight': True, 'Navigation': True, 'Merge': True, 'Share': True, 'Transparency': 25, 'Glow': 100, 'Shade': 100, 'Shadow': 100, 'Exclude': ''}, 'Wrong preferences')
+    require(len(items)==8 and {i['key']:i['default'] for i in items}=={'Enabled': True, 'Search': True, 'Floating': True, 'Library': True, 'Spotlight': True, 'Navigation': True, 'Share': True, 'Exclude': ''}, 'Wrong preferences')
     md5 = dict((k,v) for v,k in (line.split('  ', 1) for line in controls['md5sums'].decode().splitlines()))
     require(md5 == {k:hashlib.md5(v).hexdigest() for k,v in files.items()}, 'Payload hash mismatch')
     require(plistlib.loads(files[base + '.plist']) == {'Filter': {'Bundles': ['com.apple.springboard', 'com.apple.UIKit']}}, 'Wrong process filter')
     require(modes[path] & 0o111, 'Dylib not executable')
     binary = files[path]
-    for marker in (b'GSCreatePlatter', b'GSGlassPlatterView', b'GSUShareSurface', b'GSUDockGuide', b'GSUNavOverlay', b'_UIButtonBarButton', b'UIActivityActionCell'):
+    for marker in (b'GSCreatePlatter', b'GSGlassPlatterView', b'GSUNavMaterial', b'GSUNavState', b'GSUNativeSearchState', b'GSUDockHost', b'GSUShareMaterial', b'GSUShareState', b'_UIBarBackground', b'PXCuratedLibraryOverlayButton', b'SBHSearchTextField', b'UIActivityActionGroupCell', b'UIActivityActionCell'):
         require(marker in binary, 'Missing system UI integration')
-    require(not any(k in binary for k in (b'GSUActionRow',b'GSUCompact',b'GSUTransition')), 'Old sheet code present')
+    require(not any(k in binary for k in (b'GSUActionRow',b'GSUCompact',b'GSUTransition',b'GSUNavOverlay',b'GSULibrarySurface',b'GSUShareSurface',b'GSUShareCard',b'GSUShareAnimator',b'GSUShareListState',b'GSUShareCompletion')), 'Old overlay/sheet code present')
     bins = []
     require(platform.system() == 'Darwin', 'Strict codesign verification requires macOS')
     with tempfile.TemporaryDirectory(prefix='l3-verify-') as temp:

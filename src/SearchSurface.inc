@@ -1,84 +1,167 @@
-// Only suppress background-only descendants. Never hide a wrapper containing the field.
-static char fieldKey;
-@interface GSUSearchSkin : NSObject
-@property(nonatomic,strong) UIColor *original;
-@property(nonatomic) BOOL unclip;
-@property(nonatomic,strong) NSMapTable<UIView *,NSNumber *> *hidden;
-@end
-@implementation GSUSearchSkin
-- (instancetype)init {if((self=[super init]))_hidden=[NSMapTable weakToStrongObjectsMapTable];return self;}
-- (void)restore {
-    for(UIView *v in _hidden)v.hidden=[[_hidden objectForKey:v] boolValue];
-    [_hidden removeAllObjects];
+// Existing native material only. No replacement view, hidden background, or
+// guessed MTMaterialView recipe. Public blur is not the GlassPlatter renderer.
+static char fieldKey,gsLibraryKey,gsDockSource;
+static void GSField(UITextField *field);
+// GS_SEARCH_GEOMETRY_BEGIN
+static BOOL gsSearchFiniteGS(CGRect r){
+    return isfinite(r.origin.x) && isfinite(r.origin.y) && isfinite(r.size.width) && isfinite(r.size.height) && r.size.width>0 && r.size.height>0;
 }
-@end
-static BOOL gsHasControls(UIView *v,NSInteger maxDepth){
-    if([v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class])return YES;
-    if(maxDepth<=0)return v.subviews.count>0;
-    for(UIView *s in v.subviews)if(gsHasControls(s,maxDepth-1))return YES;
+static BOOL gsSearchFieldRectGS(CGRect r,CGRect field){
+    // Matches Settings field backgrounds (+6.33pt Y) and App Library field
+    // material (-3.67pt X, +2.67pt Y), while rejecting the 430x147 feather bar.
+    return gsSearchFiniteGS(r) && gsSearchFiniteGS(field) &&
+        fabs(r.size.width-field.size.width)<=4 && fabs(r.size.height-field.size.height)<=4 &&
+        fabs(CGRectGetMidX(r)-CGRectGetMidX(field))<=8 && fabs(CGRectGetMidY(r)-CGRectGetMidY(field))<=10;
+}
+// GS_SEARCH_GEOMETRY_END
+static BOOL gsSearchKindGS(id object,NSString *name){
+    Class cls=NSClassFromString(name);return cls && [object isKindOfClass:cls];
+}
+static BOOL gsSearchNamedBackgroundGS(UIView *v){
+    for(NSString *name in @[@"_UISearchBarSearchFieldBackgroundView",@"_UITextFieldRoundedRectBackgroundViewNeue",@"_UITextFieldRoundedRectBackgroundView",@"UISearchBarBackground",@"_UISearchBarBackground"])
+        if(gsSearchKindGS(v,name))return YES;
     return NO;
 }
-static void gsMuteSearch(UIView *surface,UISearchTextField *field,GSUSearchSkin *state,BOOL inside){
-    if(!surface || surface==field || surface==objc_getAssociatedObject(field,&glassKey) || [field isDescendantOfView:surface])return;
-    NSString *name=NSStringFromClass(surface.class);
-    BOOL named=[name containsString:@"RoundedRectBackground"] || [name containsString:@"SearchFieldBackground"] ||
-        [name containsString:@"SearchBarBackground"] || [name containsString:@"TextFieldBackground"];
-    BOOL geom=surface.bounds.size.width>=field.bounds.size.width*.78 && surface.bounds.size.height>=field.bounds.size.height*.75 && surface.bounds.size.height<=field.bounds.size.height*1.6;
-    BOOL filling=geom && ([surface isKindOfClass:UIVisualEffectView.class] || [name containsString:@"MaterialView"] ||
-        (inside && [surface isKindOfClass:UIImageView.class] && surface!=field.leftView && surface!=field.rightView));
-    if(!(named || (filling && inside)) || gsHasControls(surface,5))return;
-    if(![state.hidden objectForKey:surface])[state.hidden setObject:@(surface.hidden) forKey:surface];
-    if(!surface.hidden)surface.hidden=YES;
+static BOOL gsSearchPureBackgroundGS(UIView *v,NSInteger depth,NSInteger *budget){
+    if(!v || --*budget<0 || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] || [v isKindOfClass:UITextView.class] || v.isAccessibilityElement)return NO;
+    BOOL known=gsSearchNamedBackgroundGS(v) || [v isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(v,@"MTMaterialView") || v.class==UIView.class;
+    for(NSString *name in @[@"_UIVisualEffectBackdropView",@"_UIVisualEffectContentView",@"_UIVisualEffectSubview",@"MTMaterialLayerView",@"_MTBackdropView",@"_MTContentView"])
+        if(gsSearchKindGS(v,name))known=YES;
+    if(!known || (depth<=0 && v.subviews.count))return NO;
+    for(UIView *child in v.subviews)if(!gsSearchPureBackgroundGS(child,depth-1,budget))return NO;
+    return YES;
 }
-// Background-only adapter: never change SpringBoard layout, hidden flags or insets.
-@protocol GSULibraryBar <NSObject>
-@property(nonatomic,readonly) UIView *backgroundView;
+@interface GSUNativeSearchEffect : NSObject
+@property(nonatomic,strong) UIVisualEffect *original,*applied;
 @end
-static char gsLibraryKey;
-static void libraryGS(UIView *bar,UISearchTextField *field){
-    if(!bar || ![bar respondsToSelector:@selector(backgroundView)])return;
-    UIView *bg=[(id<GSULibraryBar>)bar backgroundView];
-    NSHashTable *previous=objc_getAssociatedObject(bar,&gsLibraryKey);
-    for(UIView *prior in previous)if(prior!=bg)GSRemove(prior);
-    if(![bg isKindOfClass:UIView.class] || bg==field || ![bg isDescendantOfView:bar] || [field isDescendantOfView:bg])return;
-    CGRect draw=[bg convertRect:bg.bounds toView:field.window];
-    if(!field.window || bg.window!=field.window || !GSOn(@"Search") || !GSOn(@"Library") ||
-       bg.bounds.size.height<28 || bg.bounds.size.height>68 || bg.bounds.size.width<130 ||
-       CGRectGetMinY(draw)<field.window.safeAreaInsets.top-1 || gsHasControls(bg,6)){
-        GSRemove(bg);return;
+@implementation GSUNativeSearchEffect
+@end
+@interface GSUNativeSearchState : NSObject
+@property(nonatomic,weak) UITextField *field;
+@property(nonatomic,weak) UIView *parent,*context;
+@property(nonatomic,weak) UIWindow *window;
+@property(nonatomic,strong) NSMapTable<UIVisualEffectView *,GSUNativeSearchEffect *> *effects;
+- (void)restore;
+@end
+@implementation GSUNativeSearchState
+- (instancetype)init {if((self=[super init]))_effects=[NSMapTable weakToStrongObjectsMapTable];return self;}
+- (void)restore {
+    for(UIVisualEffectView *v in _effects.keyEnumerator.allObjects){
+        GSUNativeSearchEffect *s=[_effects objectForKey:v];
+        if(v.effect==s.applied && v.effect!=s.original)[UIView performWithoutAnimation:^{v.effect=s.original;}];
     }
-    if(!previous){previous=[NSHashTable weakObjectsHashTable];objc_setAssociatedObject(bar,&gsLibraryKey,previous,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
-    if(![previous containsObject:bg])[previous addObject:bg];
-    CGFloat radius=bg.layer.cornerRadius>0?bg.layer.cornerRadius:bg.bounds.size.height/2;
-    UIView *g=gsMaterialGS(bg,bg.bounds,radius,100);
-    // Keep the native blur and its scroll animation. Add only the transparent rim.
-    if(g && bg.subviews.lastObject!=g)[bg bringSubviewToFront:g];
+    [_effects removeAllObjects];
 }
-static char gsDockSource;
-static void GSField(UISearchTextField *f){
-    UIView *libraryBar=ancestorGS(f,NSClassFromString(@"SBHSearchBar"));
-    BOOL library=libraryBar || [f isKindOfClass:NSClassFromString(@"SBHSearchTextField")];
-    if(library){libraryGS(libraryBar,f);return;}
+- (void)dealloc {
+    if(!_effects.count)return;
+    NSMapTable<UIVisualEffectView *,GSUNativeSearchEffect *> *copy=[_effects copy];
+    void (^cleanup)(void)=^{
+        for(UIVisualEffectView *v in copy.keyEnumerator.allObjects){
+            GSUNativeSearchEffect *s=[copy objectForKey:v];
+            if(v.effect==s.applied && v.effect!=s.original)[UIView performWithoutAnimation:^{v.effect=s.original;}];
+        }
+    };
+    if(NSThread.isMainThread)cleanup();
+    else dispatch_async(dispatch_get_main_queue(),cleanup);
+}
+@end
+static NSHashTable<UITextField *> *gsSearchFieldsGS(void){
+    static NSHashTable<UITextField *> *fields;static dispatch_once_t once;
+    dispatch_once(&once,^{fields=[NSHashTable weakObjectsHashTable];});
+    return fields;
+}
+static void gsRestoreSearchFieldGS(UITextField *field){
+    GSUNativeSearchState *state=objc_getAssociatedObject(field,&fieldKey);if(!state)return;
+    if(objc_getAssociatedObject(state.context,&gsLibraryKey)==state)objc_setAssociatedObject(state.context,&gsLibraryKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [state restore];objc_setAssociatedObject(field,&fieldKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void gsTrackSearchFieldGS(UITextField *field){
+    NSHashTable<UITextField *> *fields=gsSearchFieldsGS();
+    if(field && ![fields containsObject:field])[fields addObject:field];
+}
+static void gsCollectSearchEffectsGS(UIView *node,UITextField *field,BOOL library,BOOL fieldBranch,UIView *materialRoot,NSInteger depth,NSInteger *budget,NSHashTable<UIVisualEffectView *> *matches){
+    if(!node || depth<0 || --*budget<0 || node==field || node==field.leftView || node==field.rightView || [field isDescendantOfView:node] || node.hidden || node.alpha<.02)return;
+    BOOL same=gsSearchFieldRectGS([node convertRect:node.bounds toView:field],field.bounds);
+    if(gsSearchNamedBackgroundGS(node) && same)fieldBranch=YES;
+    if(gsSearchKindGS(node,@"MTMaterialView") && same && [node isDescendantOfView:field])materialRoot=node;
+    if(same && [node isKindOfClass:UIVisualEffectView.class] && (library?materialRoot!=nil:fieldBranch)){
+        NSInteger pureBudget=32;
+        UIVisualEffectView *effect=(UIVisualEffectView *)node;
+        // A nil/vibrancy effect is not an identified native blur background.
+        if([effect.effect isKindOfClass:UIBlurEffect.class] && gsSearchPureBackgroundGS(node,6,&pureBudget))[matches addObject:effect];
+    }
+    if([node isKindOfClass:UIControl.class] || [node isKindOfClass:UILabel.class] || [node isKindOfClass:UITextView.class])return;
+    for(UIView *s in node.subviews){if(*budget<=0)break;gsCollectSearchEffectsGS(s,field,library,fieldBranch,materialRoot,depth-1,budget,matches);}
+}
+static UIView *gsLibraryHost(UIView *field){
+    for(UIView *v=field;v;v=v.superview)
+        if(gsSearchKindGS(v,@"SBHSearchBar") && [v.accessibilityIdentifier isEqual:@"dewey-search-bar"])return v;
+    return nil;
+}
+static BOOL gsLibraryRootGS(UIView *bar){
+    NSInteger budget=32;
+    for(UIResponder *r=bar;r && budget-->0;r=r.nextResponder)if(gsSearchKindGS(r,@"SBHLibrarySearchController"))return YES;
+    return NO;
+}
+static UITextField *gsLibraryField(UIView *v,NSInteger depth,NSInteger *budget){
+    if(!v || depth<0 || --*budget<0)return nil;
+    if([v isKindOfClass:UITextField.class] && gsSearchKindGS(v,@"SBHSearchTextField") && [v.accessibilityIdentifier isEqual:@"dewey-search-field"])return (UITextField *)v;
+    for(UIView *s in v.subviews){if(*budget<=0)break;UITextField *f=gsLibraryField(s,depth-1,budget);if(f)return f;}
+    return nil;
+}
+static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *context,BOOL library){
+    GSUNativeSearchState *state=objc_getAssociatedObject(field,&fieldKey);
+    if(state && (state.parent!=field.superview || state.window!=field.window || state.context!=context)){gsRestoreSearchFieldGS(field);state=nil;}
+    if(!state){
+        state=[GSUNativeSearchState new];state.field=field;state.parent=field.superview;state.context=context;state.window=field.window;
+        objc_setAssociatedObject(field,&fieldKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSHashTable<UIVisualEffectView *> *matches=[NSHashTable hashTableWithOptions:NSPointerFunctionsStrongMemory|NSPointerFunctionsObjectPointerPersonality];
+    NSInteger budget=96;
+    for(UIView *s in field.subviews){if(budget<=0)break;gsCollectSearchEffectsGS(s,field,library,YES,nil,7,&budget,matches);}
+    if(!library){
+        UIView *branch=field;
+        for(NSInteger n=0;context && branch!=context && branch.superview && n<6 && budget>0;n++){
+            for(UIView *s in branch.superview.subviews){if(budget<=0)break;if(s!=branch)gsCollectSearchEffectsGS(s,field,NO,NO,nil,6,&budget,matches);}
+            branch=branch.superview;
+        }
+    }
+    // Each carrier is restored independently, including the two Settings field
+    // backgrounds if (and only if) they actually contain visible native blurs.
+    for(UIVisualEffectView *v in state.effects.keyEnumerator.allObjects)if(![matches containsObject:v]){
+        GSUNativeSearchEffect *s=[state.effects objectForKey:v];
+        if(v.effect==s.applied && v.effect!=s.original)[UIView performWithoutAnimation:^{v.effect=s.original;}];
+        [state.effects removeObjectForKey:v];
+    }
+    for(UIVisualEffectView *v in matches){
+        GSUNativeSearchEffect *s=[state.effects objectForKey:v];
+        if(s && v.effect==s.applied)continue;
+        if(!s){s=[GSUNativeSearchEffect new];[state.effects setObject:s forKey:v];}
+        s.original=v.effect;
+        // UIKit's documented same-instance setter; no private recipe constants.
+        UIBlurEffect *replacement=gsNativeBlurEffectGS();
+        if(v.effect!=replacement)[UIView performWithoutAnimation:^{v.effect=replacement;}];
+        s.applied=v.effect;
+    }
+    return state;
+}
+static void libraryGS(UIView *bar,UITextField *field){
+    GSUNativeSearchState *old=objc_getAssociatedObject(bar,&gsLibraryKey);NSInteger budget=96;
+    if(!field)field=gsLibraryField(bar,7,&budget);
+    if(old && old.field!=field)gsRestoreSearchFieldGS(old.field);
+    BOOL valid=bar && field && bar.window && field.window==bar.window && [field isDescendantOfView:bar] && gsLibraryHost(field)==bar &&
+        gsSearchKindGS(field,@"SBHSearchTextField") && [field.accessibilityIdentifier isEqual:@"dewey-search-field"] && gsLibraryRootGS(bar);
+    if(!valid || !GSOn(@"Search") || !GSOn(@"Library") || field.hidden || field.alpha<.02 || !gsSearchFiniteGS(field.bounds) || field.bounds.size.width<130 || field.bounds.size.height<24 || field.bounds.size.height>84){
+        gsRestoreSearchFieldGS(field);gsRestoreSearchFieldGS(old.field);objc_setAssociatedObject(bar,&gsLibraryKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);return;
+    }
+    gsTrackSearchFieldGS(field);GSUNativeSearchState *state=gsApplySearchFieldGS(field,bar,YES);
+    objc_setAssociatedObject(bar,&gsLibraryKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void GSField(UITextField *field){
+    if(![field isKindOfClass:UITextField.class])return;
+    gsTrackSearchFieldGS(field);UIView *libraryBar=gsLibraryHost(field);
+    if(libraryBar || gsSearchKindGS(field,@"SBHSearchTextField")){libraryGS(libraryBar,field);return;}
     BOOL spotlight=[bundle.lowercaseString containsString:@"spotlight"] || [bundle isEqual:@"com.apple.springboard"];
-    GSUSearchSkin *state=objc_getAssociatedObject(f,&fieldKey);
-    if(!f.window || !GSOn(@"Search") || (spotlight&&!GSOn(@"Spotlight"))){
-        if(state){[state restore];if(state.unclip)f.clipsToBounds=YES;f.backgroundColor=state.original;objc_setAssociatedObject(f,&fieldKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);GSRemove(f);}return;
-    }
-    if(f.bounds.size.width<48 || f.bounds.size.height<16)return;
-    if(!state){state=[GSUSearchSkin new];state.original=f.backgroundColor;objc_setAssociatedObject(f,&fieldKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
-    if(f.backgroundColor && ![f.backgroundColor isEqual:UIColor.clearColor])f.backgroundColor=UIColor.clearColor;
-    for(UIView *s in f.subviews)gsMuteSearch(s,f,state,YES);
-    UIView *stop=ancestorGS(f,UISearchBar.class);
-    UIView *branch=f;
-    for(int n=0;stop && branch && branch!=stop && n<6;n++){
-        for(UIView *s in branch.superview.subviews)if(s!=branch)gsMuteSearch(s,f,state,NO);
-        branch=branch.superview;
-    }
-    BOOL docked=objc_getAssociatedObject(f,&gsDockSource)!=nil;
-    if(docked && f.clipsToBounds){state.unclip=YES;f.clipsToBounds=NO;}
-    if(!docked && state.unclip){state.unclip=NO;f.clipsToBounds=YES;}
-    CGRect capsule=f.bounds;
-    if(docked && capsule.size.height<52) capsule=CGRectInset(capsule,0,(capsule.size.height-52)/2);
-    UIView *g=GSGlass(f,capsule,capsule.size.height/2);
-    if(g && f.subviews.firstObject!=g)[f sendSubviewToBack:g];
+    if(!field.window || !GSOn(@"Search") || (spotlight && !GSOn(@"Spotlight")) || field.hidden || field.alpha<.02 || !gsSearchFiniteGS(field.bounds) || field.bounds.size.width<48 || field.bounds.size.height<16){gsRestoreSearchFieldGS(field);return;}
+    gsApplySearchFieldGS(field,ancestorGS(field,UISearchBar.class),NO);
 }
