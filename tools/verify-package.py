@@ -126,7 +126,7 @@ def verify(deb, scheme):
             and manifest['CFBundleExecutable'] == entry['bundle'] == 'GlassSystemUIPrefs'
             and manifest['NSPrincipalClass'] == entry['detail'] == 'GlassSystemUIPrefsController', 'Invalid bundle metadata')
     items = [i for i in plistlib.loads(files[bundle + 'Root.plist'])['items'] if 'key' in i]
-    require(len(items)==8 and {i['key']:i['default'] for i in items}=={'Enabled': True, 'Search': True, 'Floating': True, 'Library': True, 'Spotlight': True, 'Navigation': True, 'Share': True, 'Exclude': ''}, 'Wrong preferences')
+    require(len(items)==10 and {i['key']:i['default'] for i in items}=={'Enabled': True, 'Search': True, 'Floating': True, 'Library': True, 'Spotlight': True, 'Navigation': True, 'Share': True, 'Layout': True, 'Diagnostics': False, 'Exclude': ''}, 'Wrong preferences')
     md5 = dict((k,v) for v,k in (line.split('  ', 1) for line in controls['md5sums'].decode().splitlines()))
     require(md5 == {k:hashlib.md5(v).hexdigest() for k,v in files.items()}, 'Payload hash mismatch')
     require(plistlib.loads(files[base + '.plist']) == {'Filter': {'Bundles': ['com.apple.springboard', 'com.apple.UIKit']}}, 'Wrong process filter')
