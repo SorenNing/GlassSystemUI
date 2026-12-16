@@ -1,6 +1,6 @@
-# GlassSystemUI · 0.1.0
+# GlassSystemUI · 0.1.1
 
-Ning · iOS 17+ · experimental source. No device results yet.
+Ning · iOS 17+ · experimental source. Changes based on 0.1.0 device feedback; 0.1.1 needs device validation.
 
 - Search: native UISearchTextField glass. Move eligible iPhone navigation search bars and direct table headers to a keyboard-aware dock. Search tabs are detected heuristically. Photos, App Store, Safari, SpringBoard and Spotlight retain placement. Test focus, cancellation, header spacing, custom tab bars and navigation restoration on device.
 - Navigation: decorate UIKit navigation bar buttons, optionally joining adjacent controls. No standalone custom controls.

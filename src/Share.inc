@@ -5,7 +5,7 @@
 - (CGRect)frameOfPresentedViewInContainerView {
     UIView *c=self.containerView;CGRect b=c.bounds;
     CGFloat h=self.presentedViewController.preferredContentSize.height;
-    if(h<300)h=MAX(460,b.size.height*.55);
+    if(h<200)h=MAX(360,b.size.height*.50);
     h=MIN(h,b.size.height-c.safeAreaInsets.top-20);
     return CGRectMake(9,b.size.height-h-10,b.size.width-18,h);
 }
