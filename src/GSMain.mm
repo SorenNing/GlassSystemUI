@@ -192,6 +192,16 @@ static void hookLabelColorLockGS(void){
     });
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
+static void hookSearchAlphaLockGS(Class c){
+    SEL sel=@selector(setAlpha:);
+    if(!claimHookGS(c,sel,3))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(UIView *selfV,CGFloat alpha){
+        CGFloat out=gsIsSearchSuppressedGS(selfV)?0.0:alpha;
+        ((void(*)(id,SEL,CGFloat))orig)(selfV,sel,out);
+    });
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
 static void hookPresentGS(void){
     SEL sel=@selector(presentViewController:animated:completion:);
     if(!claimHookGS(UIViewController.class,sel,5))return;
@@ -268,10 +278,17 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.9 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.10 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
+        hookSearchAlphaLockGS(UIVisualEffectView.class);
+        hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
+        hookSearchAlphaLockGS(NSClassFromString(@"TLKProminenceView"));
+        hookSearchAlphaLockGS(NSClassFromString(@"SPUITextFieldBackgroundView"));
+        hookSearchAlphaLockGS(NSClassFromString(@"_UISearchBarSearchFieldBackgroundView"));
+        hookSearchAlphaLockGS(NSClassFromString(@"_UITextFieldRoundedRectBackgroundViewNeue"));
         afterLayoutGS(UISearchTextField.class,@selector(layoutSubviews),^(id f){GSField(f);});
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});
+        afterIdGS(UISearchTextField.class,@selector(didAddSubview:),^(id f,__unused id s){GSField(f);});
         if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return;}
         hookTintLockGS(UINavigationBar.class);
         hookTintLockGS(NSClassFromString(@"_UIButtonBarButton"));
@@ -301,6 +318,7 @@ static void installGS(void){
         afterLayoutGS(UINavigationController.class,@selector(viewDidLayoutSubviews),^(id n){scheduleDockGS(n);});
         afterBoolGS(UINavigationController.class,@selector(viewWillAppear:),^(id n){scheduleDockGS(n);});
         afterBoolGS(UINavigationController.class,@selector(viewDidAppear:),^(id n){scheduleDockGS(n);});
+        afterIdBoolGS(UINavigationController.class,@selector(pushViewController:animated:),^(id n){scheduleDockGS(n);});
         afterLayoutGS(UISearchController.class,@selector(viewDidLayoutSubviews),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(setActive:),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(viewDidAppear:),^(id sc){searchControllerGS(sc);});

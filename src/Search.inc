@@ -26,7 +26,10 @@ static UISearchBar *candidateBarGS(UINavigationController *nav,UIViewController 
     UISearchBar *found=nil;
     for(UISearchBar *b in bars){
         if(!b.window || b.window!=nav.view.window || b.bounds.size.width<160)continue;
-        if(![b isDescendantOfView:owner.viewIfLoaded] && ![b isDescendantOfView:nav.navigationBar])continue;
+        BOOL inOwner=owner.viewIfLoaded && [b isDescendantOfView:owner.viewIfLoaded];
+        BOOL inOwnSC=(owner.navigationItem.searchController.searchBar==b);
+        if(!inOwner && !inOwnSC)continue;
+        if(inOwner && !inOwnSC && (b.hidden || b.alpha<0.02))continue;
         if(found && found!=b)return nil;found=b;
     }
     return found;

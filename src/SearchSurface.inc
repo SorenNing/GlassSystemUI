@@ -1,8 +1,20 @@
 // Search & App Library: suppress native solid/_UISearchBarSearchFieldBackgroundView
 // or MTMaterialView field background (alpha=0, reversible) and replace in-place
 // with a single capsule GlassPlatter. Never touches the 430x147 App Library feather bar.
-static char fieldKey,gsLibraryKey,gsDockSource,gsSearchBreakerKey;
+@class GSUNativeSearchState;
+static char fieldKey,gsLibraryKey,gsDockSource,gsSearchBreakerKey,gsSearchSuppressedKey;
+static BOOL gSearchRestoringAlpha=NO;
 static void GSField(UITextField *field);
+static BOOL gsIsSearchSuppressedGS(UIView *v){
+    return v && !gSearchRestoringAlpha && objc_getAssociatedObject(v,&gsSearchSuppressedKey)!=nil;
+}
+static void gsSearchReleaseViewGS(UIView *v,CGFloat originalAlpha){
+    if(!v)return;
+    objc_setAssociatedObject(v,&gsSearchSuppressedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BOOL prev=gSearchRestoringAlpha;gSearchRestoringAlpha=YES;
+    if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=originalAlpha;}];
+    gSearchRestoringAlpha=prev;
+}
 // GS_SEARCH_GEOMETRY_BEGIN
 static BOOL gsSearchFiniteGS(CGRect r){
     return isfinite(r.origin.x) && isfinite(r.origin.y) && isfinite(r.size.width) && isfinite(r.size.height) && r.size.width>0 && r.size.height>0;
@@ -68,7 +80,7 @@ static BOOL gsSearchOuterBarBgGS(UIView *v){
 - (void)restore {
     for(UIView *v in _suppressed.keyEnumerator.allObjects){
         GSUSearchBgRecord *r=[_suppressed objectForKey:v];
-        if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=r.originalAlpha;}];
+        gsSearchReleaseViewGS(v,r.originalAlpha);
     }
     [_suppressed removeAllObjects];
     if(_field){
@@ -86,7 +98,7 @@ static BOOL gsSearchOuterBarBgGS(UIView *v){
     void (^cleanup)(void)=^{
         for(UIView *v in copy.keyEnumerator.allObjects){
             GSUSearchBgRecord *r=[copy objectForKey:v];
-            if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=r.originalAlpha;}];
+            gsSearchReleaseViewGS(v,r.originalAlpha);
         }
         if(f){
             if(restoreClips)f.clipsToBounds=origClips;
@@ -119,9 +131,17 @@ static void gsTrackSearchFieldGS(UITextField *field){
     NSHashTable<UITextField *> *fields=gsSearchFieldsGS();
     if(field && ![fields containsObject:field])[fields addObject:field];
 }
+static BOOL gsSearchFieldLooseRectGS(CGRect r,CGRect field){
+    if(!gsSearchFiniteGS(r) || !gsSearchFiniteGS(field))return NO;
+    BOOL widthOk=fabs(r.size.width-field.size.width)<=20;
+    BOOL heightOk=fabs(r.size.height-field.size.height)<=14 || (r.size.height>=18 && r.size.height<=field.size.height+14);
+    BOOL centerOk=fabs(CGRectGetMidX(r)-CGRectGetMidX(field))<=14 && fabs(CGRectGetMidY(r)-CGRectGetMidY(field))<=14;
+    return widthOk && heightOk && centerOk;
+}
 static void gsCollectSearchBgsGS(UIView *node,UITextField *field,BOOL library,NSInteger depth,NSInteger *budget,NSHashTable<UIView *> *matches,NSMutableArray<NSString *> *seen){
     if(!node || depth<0 || --*budget<0 || node==field || node==field.leftView || node==field.rightView || [field isDescendantOfView:node] || gsIsPlatterViewGS(node))return;
-    BOOL same=gsSearchFieldRectGS([node convertRect:node.bounds toView:field],field.bounds);
+    CGRect inField=[node convertRect:node.bounds toView:field];
+    BOOL same=library?gsSearchFieldRectGS(inField,field.bounds):gsSearchFieldLooseRectGS(inField,field.bounds);
     BOOL isTarget=NO;
     if(library){
         isTarget=same && [node isDescendantOfView:field] && (gsSearchKindGS(node,@"MTMaterialView") || [node isKindOfClass:UIVisualEffectView.class]);
@@ -197,12 +217,13 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
     }
     for(UIView *v in state.suppressed.keyEnumerator.allObjects)if(![matches containsObject:v]){
         GSUSearchBgRecord *r=[state.suppressed objectForKey:v];
-        if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=r.originalAlpha;}];
+        gsSearchReleaseViewGS(v,r.originalAlpha);
         [state.suppressed removeObjectForKey:v];
     }
     for(UIView *v in matches){
         GSUSearchBgRecord *r=[state.suppressed objectForKey:v];
         if(!r){r=[GSUSearchBgRecord new];r.originalAlpha=v.alpha>0.01?v.alpha:1.0;[state.suppressed setObject:r forKey:v];}
+        objc_setAssociatedObject(v,&gsSearchSuppressedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if(v.alpha>0.01)[UIView performWithoutAnimation:^{v.alpha=0.0;}];
     }
     if(!library && field.clipsToBounds){

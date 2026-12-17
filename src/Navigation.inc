@@ -438,11 +438,44 @@ static void pruneStaleNavPillsGS(UINavigationBar *bar,GSUNavState *state){
     }];
     if(dead.count)[state.buttons removeObjectsAtIndexes:dead];
 }
+static UIVisualEffectView *findNavBgVevGS(UIView *bg){
+    if(!bg)return nil;
+    for(UIView *c in bg.subviews){
+        if([c isKindOfClass:UIVisualEffectView.class] && !gsIsPlatterViewGS(c))return (UIVisualEffectView *)c;
+        for(UIView *gc in c.subviews){
+            if([gc isKindOfClass:UIVisualEffectView.class] && !gsIsPlatterViewGS(gc))return (UIVisualEffectView *)gc;
+        }
+    }
+    return nil;
+}
 static void applyBarBgGS(UIView *bg,UINavigationBar *bar,GSUNavState *state){
     if(!bg || !bar || !navRectGS(bg.bounds) || bg.bounds.size.width<20 || bg.bounds.size.height<20)return;
     suppressNavVevGS(bg,bar,state,6);
-    UIView *glass=GSPlatterApply(bg,bg.bounds,0.0,22.0,75.0,58.0,45.0);
-    if(glass)glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    UIVisualEffectView *vev=findNavBgVevGS(bg);
+    GSUNavMaterial *mat=vev?objc_getAssociatedObject(vev,&navMaterialKey):nil;
+    CGFloat vevAlpha=0.0;
+    if(vev && !vev.hidden && !bg.hidden){
+        vevAlpha=vev.alpha*bg.alpha;
+    }
+    // Only show bar GlassPlatter when native _UIBarBackground blur is actually visible
+    // and within normal bar height (never smear a 150-200pt frosted wall over subpages
+    // during large-title / scrollEdge / push-pop transitions).
+    CGRect target=bg.bounds;
+    if(vev && navRectGS(vev.frame) && vev.frame.size.width>=20 && vev.frame.size.height>=20){
+        target=[vev convertRect:vev.bounds toView:bg];
+    }
+    BOOL heightOk=navRectGS(target) && target.size.height>=20.0 && target.size.height<=124.0;
+    BOOL visible=(mat!=nil) && heightOk && vevAlpha>0.02;
+    UIView *existing=objc_getAssociatedObject(bg,&gsPlatterKey);
+    if(!visible){
+        if(existing && existing.alpha>0.0)[UIView performWithoutAnimation:^{existing.alpha=0.0;}];
+        return;
+    }
+    UIView *glass=GSPlatterApply(bg,target,0.0,22.0,75.0,58.0,45.0);
+    if(glass){
+        glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        if(fabs(glass.alpha-vevAlpha)>0.01)[UIView performWithoutAnimation:^{glass.alpha=vevAlpha;}];
+    }
     state.barBgHost=bg;
 }
 static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar *bar,GSUNavPillsHost *pillsHost,GSUNavState *state,BOOL usePresentation){
@@ -561,9 +594,12 @@ static void syncNavTransitionFrameGS(GSUNavState *state){
     }
     GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
     if(!pillsHost){[state stopDisplayLink];return;}
-    // Also discover any newly inserted buttons inside _UINavigationBarContentView during transition.
+    // Also discover any newly inserted buttons inside _UINavigationBarContentView during transition
+    // and keep _UIBarBackground GlassPlatter synchronized with native visibility/height.
     for(UIView *branch in bar.subviews){
-        if([branch isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]){
+        if([branch isKindOfClass:NSClassFromString(@"_UIBarBackground")]){
+            applyBarBgGS(branch,bar,state);
+        }else if([branch isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]){
             scanNavButtonsGS(branch,bar,state,6);
         }
     }
