@@ -30,6 +30,7 @@ static void syncNavTransitionFrameGS(GSUNavState *state);
 @property(nonatomic,strong) UIVisualEffect *originalEffect;
 @property(nonatomic,copy) NSArray<UIVisualEffect *> *originalBgEffects;
 @property(nonatomic) BOOL usedBgEffects;
+@property(nonatomic) BOOL active;
 @end
 @implementation GSUNavMaterial
 @end
@@ -106,6 +107,7 @@ static void syncNavTransitionFrameGS(GSUNavState *state);
 
 static char navStateKey,navMaterialKey,navBreakerKey;
 static BOOL gNavRestoringColor=NO;
+static BOOL gNavBypassVevHook=NO;
 static NSHashTable<UIView *> *navManagedGS(void){
     static NSHashTable<UIView *> *owners;static dispatch_once_t once;
     dispatch_once(&once,^{owners=[NSHashTable weakObjectsHashTable];});
@@ -174,6 +176,7 @@ static BOOL navArrayHasBlurGS(NSArray<UIVisualEffect *> *arr){
 static void releaseNavMaterialGS(GSUNavMaterial *m){
     UIVisualEffectView *v=m.view;
     if(v){
+        BOOL prev=gNavBypassVevHook;gNavBypassVevHook=YES;
         [UIView performWithoutAnimation:^{
             if(m.usedBgEffects && [v respondsToSelector:@selector(setBackgroundEffects:)]){
                 if(!v.backgroundEffects.count && m.originalBgEffects.count)v.backgroundEffects=m.originalBgEffects;
@@ -181,11 +184,12 @@ static void releaseNavMaterialGS(GSUNavMaterial *m){
                 v.effect=m.originalEffect;
             }
         }];
+        gNavBypassVevHook=prev;
         if(objc_getAssociatedObject(v,&navMaterialKey)==m)
             objc_setAssociatedObject(v,&navMaterialKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if(m.host)GSPlatterRemove(m.host);
-    m.view=nil;m.owner=nil;m.host=nil;m.originalEffect=nil;m.originalBgEffects=nil;
+    m.view=nil;m.owner=nil;m.host=nil;m.originalEffect=nil;m.originalBgEffects=nil;m.active=NO;
 }
 static void gsNavRestoreLabelColorGS(UIView *v,NSInteger depth){
     if(!v || depth<=0 || gsIsPlatterViewGS(v))return;
@@ -283,6 +287,123 @@ static GSUNavPillsHost *ensureNavPillsHostGS(UINavigationBar *bar,GSUNavState *s
     }];
     return host;
 }
+static UINavigationBar *navBarForBgVevGS(UIView *vev){
+    if(!vev || gNavBypassVevHook || !GSOn(@"Navigation"))return nil;
+    BOOL foundBg=NO;
+    UIView *p=vev;
+    for(NSInteger i=0;i<6 && p;i++,p=p.superview){
+        if(gsIsPlatterViewGS(p) || [p isKindOfClass:GSUNavPillsHost.class])return nil;
+        if([p isKindOfClass:NSClassFromString(@"_UIBarBackground")])foundBg=YES;
+        if(foundBg && [p isKindOfClass:UINavigationBar.class]){
+            return shareBranch(p)?nil:(UINavigationBar *)p;
+        }
+    }
+    return nil;
+}
+static void gsSyncBarBgVevPlatterGS(UIVisualEffectView *vev,GSUNavMaterial *m){
+    if(!vev || !m)return;
+    UIView *target=vev.contentView ?: vev;
+    if(!m.active){
+        UIView *existing=objc_getAssociatedObject(target,&gsPlatterKey);
+        if(existing && existing.alpha>0.0)[UIView performWithoutAnimation:^{existing.alpha=0.0;}];
+        return;
+    }
+    CGRect b=navRectGS(target.bounds)?target.bounds:vev.bounds;
+    if(!navRectGS(b) || b.size.width<20 || b.size.height<20)return;
+    m.host=target;
+    UIView *glass=GSPlatterApply(target,b,0.0,22.0,75.0,58.0,45.0);
+    if(glass){
+        glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        if(glass.alpha<0.99)[UIView performWithoutAnimation:^{glass.alpha=1.0;}];
+    }
+}
+static BOOL gsInterceptNavBgEffectsGS(UIVisualEffectView *vev,NSArray<UIVisualEffect *> *effects){
+    UINavigationBar *bar=navBarForBgVevGS(vev);
+    if(!bar)return NO;
+    NSHashTable<UIView *> *owners=navManagedGS();
+    if(![owners containsObject:bar])[owners addObject:bar];
+    GSUNavState *state=ensureNavStateGS(bar);
+    BOOL hasBlur=navArrayHasBlurGS(effects);
+    GSUNavMaterial *m=objc_getAssociatedObject(vev,&navMaterialKey);
+    if(hasBlur){
+        if(!m){
+            m=[GSUNavMaterial new];
+            m.owner=bar;m.view=vev;m.host=vev;
+            objc_setAssociatedObject(vev,&navMaterialKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [state.materials addObject:m];
+        }
+        m.usedBgEffects=YES;
+        m.originalBgEffects=effects;
+        m.active=YES;
+        gsSyncBarBgVevPlatterGS(vev,m);
+        return YES;
+    }
+    if(m){
+        m.active=NO;
+        gsSyncBarBgVevPlatterGS(vev,m);
+    }
+    return NO;
+}
+static BOOL gsInterceptNavEffectGS(UIVisualEffectView *vev,UIVisualEffect *effect){
+    UINavigationBar *bar=navBarForBgVevGS(vev);
+    if(!bar)return NO;
+    NSHashTable<UIView *> *owners=navManagedGS();
+    if(![owners containsObject:bar])[owners addObject:bar];
+    GSUNavState *state=ensureNavStateGS(bar);
+    BOOL hasBlur=[effect isKindOfClass:UIBlurEffect.class];
+    GSUNavMaterial *m=objc_getAssociatedObject(vev,&navMaterialKey);
+    if(hasBlur){
+        if(!m){
+            m=[GSUNavMaterial new];
+            m.owner=bar;m.view=vev;m.host=vev;
+            objc_setAssociatedObject(vev,&navMaterialKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [state.materials addObject:m];
+        }
+        m.usedBgEffects=NO;
+        m.originalEffect=effect;
+        m.active=YES;
+        gsSyncBarBgVevPlatterGS(vev,m);
+        return YES;
+    }
+    if(m && !m.usedBgEffects){
+        m.active=NO;
+        gsSyncBarBgVevPlatterGS(vev,m);
+    }
+    return NO;
+}
+static void applyBarBgVevsGS(UIView *root,UINavigationBar *bar,GSUNavState *state,NSInteger depth){
+    if(!root || depth<=0 || gsIsPlatterViewGS(root) || [root isKindOfClass:GSUNavPillsHost.class])return;
+    if([root isKindOfClass:UIVisualEffectView.class]){
+        UIVisualEffectView *vev=(UIVisualEffectView *)root;
+        BOOL hasDirectBlur=[vev.effect isKindOfClass:UIBlurEffect.class];
+        BOOL supportsBg=[vev respondsToSelector:@selector(backgroundEffects)] && [vev respondsToSelector:@selector(setBackgroundEffects:)];
+        NSArray<UIVisualEffect *> *bgArr=supportsBg?vev.backgroundEffects:nil;
+        BOOL hasBgBlur=navArrayHasBlurGS(bgArr);
+        GSUNavMaterial *m=objc_getAssociatedObject(vev,&navMaterialKey);
+        if(hasDirectBlur || hasBgBlur){
+            if(!m){
+                m=[GSUNavMaterial new];
+                m.owner=bar;m.view=vev;m.host=vev;
+                objc_setAssociatedObject(vev,&navMaterialKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [state.materials addObject:m];
+            }
+            if(hasBgBlur){m.usedBgEffects=YES;m.originalBgEffects=bgArr;}
+            else{m.usedBgEffects=NO;m.originalEffect=vev.effect;}
+            m.active=YES;
+            BOOL prev=gNavBypassVevHook;gNavBypassVevHook=YES;
+            [UIView performWithoutAnimation:^{
+                if(m.usedBgEffects && supportsBg && vev.backgroundEffects.count)vev.backgroundEffects=@[];
+                if(vev.effect)vev.effect=nil;
+            }];
+            gNavBypassVevHook=prev;
+            gsSyncBarBgVevPlatterGS(vev,m);
+        }else if(m){
+            gsSyncBarBgVevPlatterGS(vev,m);
+        }
+        return;
+    }
+    for(UIView *c in root.subviews)applyBarBgVevsGS(c,bar,state,depth-1);
+}
 // Suppress native blur inside a view so GlassPlatter never stacks double blur.
 static void suppressNavVevGS(UIView *root,UIView *owner,GSUNavState *state,NSInteger depth){
     if(!root || depth<=0 || gsIsPlatterViewGS(root) || [root isKindOfClass:GSUNavPillsHost.class])return;
@@ -302,12 +423,14 @@ static void suppressNavVevGS(UIView *root,UIView *owner,GSUNavState *state,NSInt
             }
             if(hasBgBlur){m.usedBgEffects=YES;if(!m.originalBgEffects)m.originalBgEffects=bgArr;}
             else if(hasDirectBlur){m.usedBgEffects=NO;if(!m.originalEffect)m.originalEffect=vev.effect;}
+            BOOL prev=gNavBypassVevHook;gNavBypassVevHook=YES;
             [UIView performWithoutAnimation:^{
                 if(m.usedBgEffects && [vev respondsToSelector:@selector(setBackgroundEffects:)]){
                     if(vev.backgroundEffects.count)vev.backgroundEffects=@[];
                 }
                 if(vev.effect)vev.effect=nil;
             }];
+            gNavBypassVevHook=prev;
         }
         return;
     }
@@ -438,46 +561,6 @@ static void pruneStaleNavPillsGS(UINavigationBar *bar,GSUNavState *state){
     }];
     if(dead.count)[state.buttons removeObjectsAtIndexes:dead];
 }
-static UIVisualEffectView *findNavBgVevGS(UIView *bg){
-    if(!bg)return nil;
-    for(UIView *c in bg.subviews){
-        if([c isKindOfClass:UIVisualEffectView.class] && !gsIsPlatterViewGS(c))return (UIVisualEffectView *)c;
-        for(UIView *gc in c.subviews){
-            if([gc isKindOfClass:UIVisualEffectView.class] && !gsIsPlatterViewGS(gc))return (UIVisualEffectView *)gc;
-        }
-    }
-    return nil;
-}
-static void applyBarBgGS(UIView *bg,UINavigationBar *bar,GSUNavState *state){
-    if(!bg || !bar || !navRectGS(bg.bounds) || bg.bounds.size.width<20 || bg.bounds.size.height<20)return;
-    suppressNavVevGS(bg,bar,state,6);
-    UIVisualEffectView *vev=findNavBgVevGS(bg);
-    GSUNavMaterial *mat=vev?objc_getAssociatedObject(vev,&navMaterialKey):nil;
-    CGFloat vevAlpha=0.0;
-    if(vev && !vev.hidden && !bg.hidden){
-        vevAlpha=vev.alpha*bg.alpha;
-    }
-    // Only show bar GlassPlatter when native _UIBarBackground blur is actually visible
-    // and within normal bar height (never smear a 150-200pt frosted wall over subpages
-    // during large-title / scrollEdge / push-pop transitions).
-    CGRect target=bg.bounds;
-    if(vev && navRectGS(vev.frame) && vev.frame.size.width>=20 && vev.frame.size.height>=20){
-        target=[vev convertRect:vev.bounds toView:bg];
-    }
-    BOOL heightOk=navRectGS(target) && target.size.height>=20.0 && target.size.height<=124.0;
-    BOOL visible=(mat!=nil) && heightOk && vevAlpha>0.02;
-    UIView *existing=objc_getAssociatedObject(bg,&gsPlatterKey);
-    if(!visible){
-        if(existing && existing.alpha>0.0)[UIView performWithoutAnimation:^{existing.alpha=0.0;}];
-        return;
-    }
-    UIView *glass=GSPlatterApply(bg,target,0.0,22.0,75.0,58.0,45.0);
-    if(glass){
-        glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-        if(fabs(glass.alpha-vevAlpha)>0.01)[UIView performWithoutAnimation:^{glass.alpha=vevAlpha;}];
-    }
-    state.barBgHost=bg;
-}
 static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar *bar,GSUNavPillsHost *pillsHost,GSUNavState *state,BOOL usePresentation){
     UIView *btn=entry.button;
     if(!btn || !btn.window || ![btn isDescendantOfView:bar]){
@@ -594,12 +677,10 @@ static void syncNavTransitionFrameGS(GSUNavState *state){
     }
     GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
     if(!pillsHost){[state stopDisplayLink];return;}
-    // Also discover any newly inserted buttons inside _UINavigationBarContentView during transition
-    // and keep _UIBarBackground GlassPlatter synchronized with native visibility/height.
+    // Discover any newly inserted buttons inside _UINavigationBarContentView during transition.
+    // Leave _UIBarBackground completely native per user preference.
     for(UIView *branch in bar.subviews){
-        if([branch isKindOfClass:NSClassFromString(@"_UIBarBackground")]){
-            applyBarBgGS(branch,bar,state);
-        }else if([branch isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]){
+        if([branch isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]){
             scanNavButtonsGS(branch,bar,state,6);
         }
     }
@@ -696,9 +777,10 @@ static void renderNavGS(UINavigationBar *bar,UIView *trigger){
     // Plan 1: Lock bar tintColor so UIKit never flashes system blue on buttons.
     if(!bar.tintColor || ![bar.tintColor isEqual:UIColor.labelColor])bar.tintColor=UIColor.labelColor;
     ensureNavPillsHostGS(bar,state);
-    // Fast direct path when triggered by _UIBarBackground or _UIButtonBarButton directly.
+    // Directly replace native blur inside _UIBarBackground's UIVisualEffectView so our
+    // GlassPlatter inherits native alpha/hidden/frame 100% automatically.
     if(trigger && [trigger isKindOfClass:NSClassFromString(@"_UIBarBackground")]){
-        applyBarBgGS(trigger,bar,state);
+        applyBarBgVevsGS(trigger,bar,state,5);
         ensureNavPillsHostGS(bar,state);
         return;
     }
@@ -710,7 +792,7 @@ static void renderNavGS(UINavigationBar *bar,UIView *trigger){
     }
     for(UIView *branch in bar.subviews){
         if([branch isKindOfClass:NSClassFromString(@"_UIBarBackground")]){
-            applyBarBgGS(branch,bar,state);
+            applyBarBgVevsGS(branch,bar,state,5);
         }else if([branch isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]){
             scanNavButtonsGS(branch,bar,state,6);
         }

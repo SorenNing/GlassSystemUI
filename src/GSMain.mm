@@ -101,6 +101,7 @@ static UIView *GSPlatterApply(UIView *host,CGRect frame,CGFloat radius,double tr
         }
         if(!CGRectEqualToRect(glass.frame,frame))glass.frame=frame;
         GSConfigurePlatter((__bridge void *)glass,radius,transparency,glow,shade,shadow);
+        if(host.window){[glass setNeedsLayout];[glass layoutIfNeeded];}
     }];
     return glass;
 }
@@ -192,6 +193,27 @@ static void hookLabelColorLockGS(void){
     });
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
+static void hookNavBgVevReplaceGS(void){
+    Class c=UIVisualEffectView.class;
+    SEL bgSel=@selector(setBackgroundEffects:);
+    if(claimHookGS(c,bgSel,3)){
+        Method m=class_getInstanceMethod(c,bgSel);IMP orig=method_getImplementation(m);
+        IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,NSArray<UIVisualEffect *> *effects){
+            NSArray<UIVisualEffect *> *out=gsInterceptNavBgEffectsGS(selfV,effects)?@[]:effects;
+            ((void(*)(id,SEL,NSArray<UIVisualEffect *> *))orig)(selfV,bgSel,out);
+        });
+        class_replaceMethod(c,bgSel,next,method_getTypeEncoding(m));
+    }
+    SEL efSel=@selector(setEffect:);
+    if(claimHookGS(c,efSel,3)){
+        Method m=class_getInstanceMethod(c,efSel);IMP orig=method_getImplementation(m);
+        IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,UIVisualEffect *effect){
+            UIVisualEffect *out=gsInterceptNavEffectGS(selfV,effect)?nil:effect;
+            ((void(*)(id,SEL,UIVisualEffect *))orig)(selfV,efSel,out);
+        });
+        class_replaceMethod(c,efSel,next,method_getTypeEncoding(m));
+    }
+}
 static void hookSearchAlphaLockGS(Class c){
     SEL sel=@selector(setAlpha:);
     if(!claimHookGS(c,sel,3))return;
@@ -278,7 +300,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.10 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.11 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
@@ -288,8 +310,16 @@ static void installGS(void){
         hookSearchAlphaLockGS(NSClassFromString(@"_UITextFieldRoundedRectBackgroundViewNeue"));
         afterLayoutGS(UISearchTextField.class,@selector(layoutSubviews),^(id f){GSField(f);});
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});
+        afterIdGS(UISearchTextField.class,@selector(willMoveToWindow:),^(id f,id w){if(w)GSField(f);});
         afterIdGS(UISearchTextField.class,@selector(didAddSubview:),^(id f,__unused id s){GSField(f);});
+        Class spField=NSClassFromString(@"SPUITextField");
+        if(spField){
+            afterLayoutGS(spField,@selector(layoutSubviews),^(id f){GSField(f);});
+            afterLayoutGS(spField,@selector(didMoveToWindow),^(id f){GSField(f);});
+            afterIdGS(spField,@selector(willMoveToWindow:),^(id f,id w){if(w)GSField(f);});
+        }
         if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return;}
+        hookNavBgVevReplaceGS();
         hookTintLockGS(UINavigationBar.class);
         hookTintLockGS(NSClassFromString(@"_UIButtonBarButton"));
         hookTintLockGS(NSClassFromString(@"_UIModernBarButton"));

@@ -251,11 +251,15 @@ static void libraryGS(UIView *bar,UITextField *field){
     GSUNativeSearchState *old=objc_getAssociatedObject(bar,&gsLibraryKey);NSInteger budget=96;
     if(!field)field=gsLibraryField(bar,7,&budget);
     if(old && old.field!=field)gsRestoreSearchFieldGS(old.field);
-    BOOL valid=bar && field && bar.window && field.window==bar.window && [field isDescendantOfView:bar] && gsLibraryHost(field)==bar &&
-        gsSearchKindGS(field,@"SBHSearchTextField") && [field.accessibilityIdentifier isEqual:@"dewey-search-field"] && gsLibraryRootGS(bar);
-    if(!valid || !GSOn(@"Search") || !GSOn(@"Library") || field.hidden || field.alpha<.02 || !gsSearchFiniteGS(field.bounds) || field.bounds.size.width<130 || field.bounds.size.height<24 || field.bounds.size.height>84){
+    if(!GSOn(@"Search") || !GSOn(@"Library")){
         gsRestoreSearchFieldGS(field);gsRestoreSearchFieldGS(old.field);objc_setAssociatedObject(bar,&gsLibraryKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);return;
     }
+    BOOL valid=bar && field && bar.window && field.window==bar.window && [field isDescendantOfView:bar] && gsLibraryHost(field)==bar &&
+        gsSearchKindGS(field,@"SBHSearchTextField") && [field.accessibilityIdentifier isEqual:@"dewey-search-field"] && gsLibraryRootGS(bar);
+    if(!valid){
+        gsRestoreSearchFieldGS(field);gsRestoreSearchFieldGS(old.field);objc_setAssociatedObject(bar,&gsLibraryKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);return;
+    }
+    if(field.hidden || field.alpha<.02 || !gsSearchFiniteGS(field.bounds) || field.bounds.size.width<130 || field.bounds.size.height<24 || field.bounds.size.height>84)return;
     gsTrackSearchFieldGS(field);GSUNativeSearchState *state=gsApplySearchFieldGS(field,bar,YES);
     objc_setAssociatedObject(bar,&gsLibraryKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -264,6 +268,10 @@ static void GSField(UITextField *field){
     gsTrackSearchFieldGS(field);UIView *libraryBar=gsLibraryHost(field);
     if(libraryBar || gsSearchKindGS(field,@"SBHSearchTextField")){libraryGS(libraryBar,field);return;}
     BOOL spotlight=[bundle.lowercaseString containsString:@"spotlight"] || [bundle isEqual:@"com.apple.springboard"];
-    if(!field.window || !GSOn(@"Search") || (spotlight && !GSOn(@"Spotlight")) || field.hidden || field.alpha<.02 || !gsSearchFiniteGS(field.bounds) || field.bounds.size.width<48 || field.bounds.size.height<16){gsRestoreSearchFieldGS(field);return;}
+    if(!GSOn(@"Search") || (spotlight && !GSOn(@"Spotlight"))){gsRestoreSearchFieldGS(field);return;}
+    // Never tear down GlassPlatter or release suppressed native gray backgrounds when the field
+    // temporarily fades out (alpha<0.02), hides, or leaves window during Spotlight dismiss/present;
+    // otherwise the next pull-down flashes the native gray background before re-applying.
+    if(!gsSearchFiniteGS(field.bounds) || field.bounds.size.width<48 || field.bounds.size.height<16)return;
     gsApplySearchFieldGS(field,ancestorGS(field,UISearchBar.class),NO);
 }
