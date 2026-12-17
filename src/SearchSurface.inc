@@ -19,8 +19,29 @@ static BOOL gsSearchKindGS(id object,NSString *name){
     Class cls=NSClassFromString(name);return cls && [object isKindOfClass:cls];
 }
 static BOOL gsSearchNamedBackgroundGS(UIView *v){
-    for(NSString *name in @[@"_UISearchBarSearchFieldBackgroundView",@"_UITextFieldRoundedRectBackgroundViewNeue",@"_UITextFieldRoundedRectBackgroundView",@"UISearchBarBackground",@"_UISearchBarBackground"])
+    for(NSString *name in @[@"_UISearchBarSearchFieldBackgroundView",@"_UITextFieldRoundedRectBackgroundViewNeue",@"_UITextFieldRoundedRectBackgroundView",@"UISearchBarBackground",@"_UISearchBarBackground",@"TLKProminenceView",@"SPUITextFieldBackgroundView"])
         if(gsSearchKindGS(v,name))return YES;
+    return NO;
+}
+static BOOL gsSearchHasInteractiveOrTextGS(UIView *v,NSInteger depth){
+    if(!v || depth<0)return NO;
+    if([v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] || [v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class])return YES;
+    for(UIView *c in v.subviews)if(gsSearchHasInteractiveOrTextGS(c,depth-1))return YES;
+    return NO;
+}
+static BOOL gsSearchColorVisibleGS(UIColor *c){
+    if(!c)return NO;
+    CGFloat a=0;
+    if([c getRed:nil green:nil blue:nil alpha:&a])return a>0.01;
+    if([c getWhite:nil alpha:&a])return a>0.01;
+    return CGColorGetAlpha(c.CGColor)>0.01;
+}
+static BOOL gsSearchPlainBgViewGS(UIView *v){
+    if(!v || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] || [v isKindOfClass:UITextView.class] || [v isKindOfClass:UIScrollView.class])return NO;
+    if(gsSearchHasInteractiveOrTextGS(v,3))return NO;
+    if([v isKindOfClass:UIImageView.class])return ((UIImageView *)v).image!=nil;
+    if(gsSearchColorVisibleGS(v.backgroundColor))return YES;
+    if(v.layer.backgroundColor && CGColorGetAlpha(v.layer.backgroundColor)>0.01)return YES;
     return NO;
 }
 static BOOL gsSearchOuterBarBgGS(UIView *v){
@@ -36,7 +57,9 @@ static BOOL gsSearchOuterBarBgGS(UIView *v){
 @property(nonatomic,weak) UIView *parent,*context;
 @property(nonatomic,weak) UIWindow *window;
 @property(nonatomic) CGRect lastBounds;
-@property(nonatomic) BOOL savedClips,changedClips;
+@property(nonatomic) BOOL savedClips,changedClips,changedBgColor,changedBgImage;
+@property(nonatomic,strong) UIColor *savedBgColor;
+@property(nonatomic,strong) UIImage *savedBgImage;
 @property(nonatomic,strong) NSMapTable<UIView *,GSUSearchBgRecord *> *suppressed;
 - (void)restore;
 @end
@@ -50,12 +73,16 @@ static BOOL gsSearchOuterBarBgGS(UIView *v){
     [_suppressed removeAllObjects];
     if(_field){
         if(_changedClips){_field.clipsToBounds=_savedClips;_changedClips=NO;}
+        if(_changedBgColor){_field.backgroundColor=_savedBgColor;_changedBgColor=NO;_savedBgColor=nil;}
+        if(_changedBgImage){_field.background=_savedBgImage;_changedBgImage=NO;_savedBgImage=nil;}
         GSPlatterRemove(_field);
     }
 }
 - (void)dealloc {
     NSMapTable<UIView *,GSUSearchBgRecord *> *copy=[_suppressed copy];
-    UIView *f=_field;BOOL restoreClips=_changedClips,origClips=_savedClips;
+    UITextField *f=_field;BOOL restoreClips=_changedClips,origClips=_savedClips;
+    BOOL restoreBgC=_changedBgColor,restoreBgI=_changedBgImage;
+    UIColor *origBgC=_savedBgColor;UIImage *origBgI=_savedBgImage;
     void (^cleanup)(void)=^{
         for(UIView *v in copy.keyEnumerator.allObjects){
             GSUSearchBgRecord *r=[copy objectForKey:v];
@@ -63,6 +90,8 @@ static BOOL gsSearchOuterBarBgGS(UIView *v){
         }
         if(f){
             if(restoreClips)f.clipsToBounds=origClips;
+            if(restoreBgC)f.backgroundColor=origBgC;
+            if(restoreBgI)f.background=origBgI;
             GSPlatterRemove(f);
         }
     };
@@ -97,7 +126,7 @@ static void gsCollectSearchBgsGS(UIView *node,UITextField *field,BOOL library,NS
     if(library){
         isTarget=same && [node isDescendantOfView:field] && (gsSearchKindGS(node,@"MTMaterialView") || [node isKindOfClass:UIVisualEffectView.class]);
     }else{
-        isTarget=same && (gsSearchNamedBackgroundGS(node) || [node isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(node,@"MTMaterialView"));
+        isTarget=same && (gsSearchNamedBackgroundGS(node) || [node isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(node,@"MTMaterialView") || gsSearchPlainBgViewGS(node));
     }
     if(isTarget){
         [matches addObject:node];
@@ -143,8 +172,16 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
     NSMutableArray<NSString *> *seen=GSDiagOn()?[NSMutableArray array]:nil;
     NSInteger budget=128;
     for(UIView *s in field.subviews){if(budget<=0)break;gsCollectSearchBgsGS(s,field,library,5,&budget,matches,seen);}
+    if(!library && field.superview){
+        NSInteger sibBudget=48;
+        for(UIView *sib in field.superview.subviews){
+            if(sibBudget<=0)break;
+            if(sib==field || [field isDescendantOfView:sib] || gsIsPlatterViewGS(sib))continue;
+            gsCollectSearchBgsGS(sib,field,NO,3,&sibBudget,matches,seen);
+        }
+    }
     if(!library && context)gsCollectOuterSearchBarBgsGS(context,field,matches);
-    BOOL needWrite=(state==nil) || !CGRectEqualToRect(state.lastBounds,field.bounds) || (objc_getAssociatedObject(field,&gsPlatterKey)==nil);
+    BOOL needWrite=(state==nil) || !CGRectEqualToRect(state.lastBounds,field.bounds) || (objc_getAssociatedObject(field,&gsPlatterKey)==nil) || (!library && (gsSearchColorVisibleGS(field.backgroundColor) || field.background!=nil));
     if(!needWrite){
         for(UIView *v in matches)if(v.alpha>0.01){needWrite=YES;break;}
     }
@@ -171,6 +208,14 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
     if(!library && field.clipsToBounds){
         if(!state.changedClips){state.savedClips=field.clipsToBounds;state.changedClips=YES;}
         field.clipsToBounds=NO;
+    }
+    if(!library && gsSearchColorVisibleGS(field.backgroundColor)){
+        if(!state.changedBgColor){state.savedBgColor=field.backgroundColor;state.changedBgColor=YES;}
+        field.backgroundColor=UIColor.clearColor;
+    }
+    if(!library && field.background){
+        if(!state.changedBgImage){state.savedBgImage=field.background;state.changedBgImage=YES;}
+        field.background=nil;
     }
     CGFloat radius=MIN(field.bounds.size.height*0.5,24.0);
     GSPlatterApply(field,field.bounds,radius,25.0,85.0,68.0,55.0);

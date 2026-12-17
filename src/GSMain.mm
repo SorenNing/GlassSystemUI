@@ -143,6 +143,24 @@ static void afterBoolGS(Class c,SEL sel,void (^action)(id)){
     IMP next=imp_implementationWithBlock(^(id view,BOOL value){((void(*)(id,SEL,BOOL))orig)(view,sel,value);action(view);});
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
+static void afterIdGS(Class c,SEL sel,void (^action)(id,id)){
+    if(!claimHookGS(c,sel,3))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(id view,id arg){((void(*)(id,SEL,id))orig)(view,sel,arg);action(view,arg);});
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
+static void afterIdBoolGS(Class c,SEL sel,void (^action)(id)){
+    if(!claimHookGS(c,sel,4))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(id view,id arg,BOOL flag){((void(*)(id,SEL,id,BOOL))orig)(view,sel,arg,flag);action(view);});
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
+static void afterFloatGS(Class c,SEL sel,void (^action)(id)){
+    if(!claimHookGS(c,sel,3))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(id view,CGFloat val){((void(*)(id,SEL,CGFloat))orig)(view,sel,val);action(view);});
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
 static void hookTintLockGS(Class c){
     SEL sel=@selector(setTintColor:);
     if(!claimHookGS(c,sel,3))return;
@@ -250,7 +268,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.8 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.9 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         afterLayoutGS(UISearchTextField.class,@selector(layoutSubviews),^(id f){GSField(f);});
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});
@@ -262,11 +280,21 @@ static void installGS(void){
         hookLabelColorLockGS();
         afterLayoutGS(UINavigationBar.class,@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(UINavigationBar.class,@selector(layoutSubviews),^(id v){navGS(v);});
+        afterIdGS(UINavigationBar.class,@selector(didAddSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
+        afterIdGS(UINavigationBar.class,@selector(willRemoveSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
+        afterIdBoolGS(UINavigationBar.class,@selector(pushNavigationItem:animated:),^(id v){navTransitionKickGS(v);});
+        afterIdBoolGS(UINavigationBar.class,@selector(setItems:animated:),^(id v){navTransitionKickGS(v);});
+        afterLayoutGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(layoutSubviews),^(id v){navGS(v);});
+        afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(didAddSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
+        afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(willRemoveSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(layoutSubviews),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIButtonBarButton"),@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIButtonBarButton"),@selector(layoutSubviews),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIButtonBarButton"),@selector(tintColorDidChange),^(id v){navGS(v);});
+        afterIdGS(NSClassFromString(@"_UIButtonBarButton"),@selector(willMoveToSuperview:),^(id v,id s){navButtonWillMoveGS(v,s);});
+        afterBoolGS(NSClassFromString(@"_UIButtonBarButton"),@selector(setHidden:),^(id v){navButtonStateChangedGS(v);});
+        afterFloatGS(NSClassFromString(@"_UIButtonBarButton"),@selector(setAlpha:),^(id v){navButtonStateChangedGS(v);});
         if([bundle isEqual:@"com.apple.mobileslideshow"])installPhotoNavGS();
         afterLayoutGS(UISearchBar.class,@selector(didMoveToWindow),^(id v){registerBarGS(v);});
         afterLayoutGS(UISearchBar.class,@selector(layoutSubviews),^(id v){registerBarGS(v);});

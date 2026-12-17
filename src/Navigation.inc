@@ -3,12 +3,21 @@
 // 2. Place all nav button GlassPlatter pills/circles inside a dedicated GSUNavPillsHost
 //    inserted in UINavigationBar strictly BETWEEN _UIBarBackground and _UINavigationBarContentView,
 //    so button text/icons are physically always above glass and can NEVER be covered.
-// 3. Plan 1: Lock navigation bar & button tint/title/text color to adaptive UIColor.labelColor
+// 3. During push/pop/interactive transitions, run a short-lived CADisplayLink (invalidated as
+//    soon as the transition settles, 0 idle overhead) that tracks each button's live
+//    presentationLayer geometry & foreground content opacity, and guards against large-title
+//    morph spillover — eliminating both ghost empty pills on pop and misplaced pills on push.
+// 4. Plan 1: Lock navigation bar & button tint/title/text color to adaptive UIColor.labelColor
 //    (pure black in light mode, pure white in dark mode) at both layout and setter level
 //    so UIKit system blue never flashes back.
 @class GSUNavMaterial;
+@class GSUNavState;
 static void navGS(UIView *view);
+static void navTransitionKickGS(UIView *view);
+static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview);
+static void navButtonStateChangedGS(UIView *btn);
 static void releaseNavMaterialGS(GSUNavMaterial *material);
+static void syncNavTransitionFrameGS(GSUNavState *state);
 
 @interface UIVisualEffectView (GSUBackgroundEffects)
 @property(nonatomic,copy) NSArray<UIVisualEffect *> *backgroundEffects;
@@ -40,20 +49,48 @@ static void releaseNavMaterialGS(GSUNavMaterial *material);
 @implementation GSUNavButtonPlatter
 @end
 
+@interface GSUNavLinkProxy : NSObject
+@property(nonatomic,weak) GSUNavState *state;
+- (void)tick:(CADisplayLink *)link;
+@end
+
 @interface GSUNavState : NSObject
 @property(nonatomic,weak) UIView *owner;
 @property(nonatomic,weak) UIView *barBgHost;
 @property(nonatomic,strong) GSUNavPillsHost *pillsHost;
 @property(nonatomic,strong) NSMutableArray<GSUNavMaterial *> *materials;
 @property(nonatomic,strong) NSMutableArray<GSUNavButtonPlatter *> *buttons;
+@property(nonatomic,strong) CADisplayLink *displayLink;
+@property(nonatomic) CFTimeInterval linkDeadline;
+@property(nonatomic) NSInteger calmFrames;
+- (void)stopDisplayLink;
 @end
+
+@implementation GSUNavLinkProxy
+- (void)tick:(CADisplayLink *)link {
+    GSUNavState *st=self.state;
+    if(!st){[link invalidate];return;}
+    syncNavTransitionFrameGS(st);
+}
+@end
+
 @implementation GSUNavState
+- (void)stopDisplayLink {
+    if(_displayLink){
+        [_displayLink invalidate];
+        _displayLink=nil;
+    }
+    _calmFrames=0;
+}
 - (void)dealloc {
+    CADisplayLink *dl=_displayLink;
+    _displayLink=nil;
     NSArray<GSUNavMaterial *> *mlist=[_materials copy];
     NSArray<GSUNavButtonPlatter *> *blist=[_buttons copy];
     UIView *bg=_barBgHost;
     UIView *ph=_pillsHost;
     void (^cleanup)(void)=^{
+        if(dl)[dl invalidate];
         for(GSUNavMaterial *m in mlist)releaseNavMaterialGS(m);
         for(GSUNavButtonPlatter *b in blist){
             if(b.pill)[b.pill removeFromSuperview];
@@ -63,7 +100,7 @@ static void releaseNavMaterialGS(GSUNavMaterial *material);
         if(bg)GSPlatterRemove(bg);
     };
     if(NSThread.isMainThread)cleanup();
-    else if(mlist.count || blist.count || bg || ph)dispatch_async(dispatch_get_main_queue(),cleanup);
+    else if(dl || mlist.count || blist.count || bg || ph)dispatch_async(dispatch_get_main_queue(),cleanup);
 }
 @end
 
@@ -85,6 +122,29 @@ static BOOL shareBranch(UIView *v){
     for(UIResponder *r=v;r;r=r.nextResponder){
         if([r isKindOfClass:UIActivityViewController.class] || [r isKindOfClass:NSClassFromString(@"UIActivityContentViewController")])return YES;
         if([r isKindOfClass:UIWindow.class])break;
+    }
+    return NO;
+}
+static UINavigationController *navControllerForBarGS(UINavigationBar *bar){
+    NSInteger budget=12;
+    for(UIResponder *r=bar;r && budget-->0;r=r.nextResponder){
+        if([r isKindOfClass:UINavigationController.class])return (UINavigationController *)r;
+        if([r isKindOfClass:UIWindow.class])break;
+    }
+    return nil;
+}
+static BOOL navBarInTransitionGS(UINavigationBar *bar){
+    if(!bar)return NO;
+    UINavigationController *nc=navControllerForBarGS(bar);
+    if(nc && nc.transitionCoordinator)return YES;
+    if(bar.layer.animationKeys.count>0)return YES;
+    for(UIView *sub in bar.subviews){
+        if([sub isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]){
+            if(sub.layer.animationKeys.count>0)return YES;
+            for(UIView *c in sub.subviews){
+                if(c.layer.animationKeys.count>0)return YES;
+            }
+        }
     }
     return NO;
 }
@@ -145,6 +205,7 @@ static void gsNavRestoreLabelColorGS(UIView *v,NSInteger depth){
 static void restoreNavGS(UIView *owner){
     GSUNavState *state=objc_getAssociatedObject(owner,&navStateKey);
     if(!state)return;
+    [state stopDisplayLink];
     for(GSUNavMaterial *m in state.materials)releaseNavMaterialGS(m);
     [state.materials removeAllObjects];
     for(GSUNavButtonPlatter *b in state.buttons){
@@ -170,6 +231,19 @@ static GSUNavState *ensureNavStateGS(UIView *owner){
         objc_setAssociatedObject(owner,&navStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return state;
+}
+static void startNavDisplayLinkGS(UINavigationBar *bar,GSUNavState *state,CFTimeInterval duration){
+    if(!bar || !state || !bar.window)return;
+    CFTimeInterval until=CACurrentMediaTime()+duration;
+    if(until>state.linkDeadline)state.linkDeadline=until;
+    state.calmFrames=0;
+    if(!state.displayLink){
+        GSUNavLinkProxy *proxy=[GSUNavLinkProxy new];
+        proxy.state=state;
+        CADisplayLink *dl=[CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
+        [dl addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        state.displayLink=dl;
+    }
 }
 // Ensure GSUNavPillsHost lives in UINavigationBar strictly behind _UINavigationBarContentView
 // and above _UIBarBackground so button glass NEVER obscures labels or icons.
@@ -258,17 +332,41 @@ static void gsNavApplyLabelColorGS(UIView *v,NSInteger depth){
     }
     for(UIView *c in v.subviews)gsNavApplyLabelColorGS(c,depth-1);
 }
-// Compute tight foreground content rect inside a nav button (does NOT skip fading-in alpha<0.02
-// labels/images so pop transitions never render half-width capsules).
-static void gsNavContentBoxGS(UIView *v,UIView *btn,NSInteger depth,CGRect *box,BOOL *hasLabel,BOOL *hasNativeBg){
+static CGFloat gsNavChainOpacityGS(UIView *leaf,UIView *stopAt,BOOL usePresentation){
+    CGFloat op=1.0;
+    for(UIView *p=leaf;p && p!=stopAt;p=p.superview){
+        if(p.hidden)return 0.0;
+        CALayer *ly=usePresentation?(p.layer.presentationLayer ?: p.layer):p.layer;
+        if(ly.hidden)return 0.0;
+        op*=ly.opacity;
+        if(op<0.01)return 0.0;
+    }
+    return op;
+}
+static CGRect gsNavConvertRectGS(UIView *fromView,CGRect rect,UIView *toView,BOOL usePresentation){
+    if(usePresentation){
+        CALayer *src=fromView.layer.presentationLayer ?: fromView.layer;
+        CALayer *dst=toView.layer.presentationLayer ?: toView.layer;
+        if(src && dst){
+            CGRect r=[src convertRect:rect toLayer:dst];
+            if(navRectGS(r))return r;
+        }
+    }
+    return [fromView convertRect:rect toView:toView];
+}
+// Compute tight foreground content rect & live maximum content opacity directly in pillsHost space.
+static void gsNavContentInHostGS(UIView *v,UIView *bar,UIView *pillsHost,NSInteger depth,BOOL usePresentation,CGRect *box,BOOL *hasLabel,BOOL *hasNativeBg,CGFloat *maxContentAlpha,BOOL *anyAnim){
     if(!v || depth<=0 || v.hidden || gsIsPlatterViewGS(v) || [v isKindOfClass:GSUNavPillsHost.class])return;
+    if(v.layer.animationKeys.count>0)*anyAnim=YES;
     if([v isKindOfClass:NSClassFromString(@"_UISystemBackgroundView")] || [v isKindOfClass:UIVisualEffectView.class]){
         *hasNativeBg=YES;return;
     }
     if([v isKindOfClass:UILabel.class]){
         UILabel *l=(UILabel *)v;
         if(l.text.length || l.attributedText.length){
-            CGRect r=[l convertRect:l.bounds toView:btn];
+            CGFloat op=gsNavChainOpacityGS(l,bar,usePresentation);
+            if(op>*maxContentAlpha)*maxContentAlpha=op;
+            CGRect r=gsNavConvertRectGS(l,l.bounds,pillsHost,usePresentation);
             if(navRectGS(r) && r.size.width>1 && r.size.height>1){
                 *box=CGRectIsEmpty(*box)?r:CGRectUnion(*box,r);
                 *hasLabel=YES;
@@ -279,16 +377,18 @@ static void gsNavContentBoxGS(UIView *v,UIView *btn,NSInteger depth,CGRect *box,
     if([v isKindOfClass:UIImageView.class]){
         UIImageView *iv=(UIImageView *)v;
         if(iv.image){
-            CGRect r=[iv convertRect:iv.bounds toView:btn];
+            CGFloat op=gsNavChainOpacityGS(iv,bar,usePresentation);
+            if(op>*maxContentAlpha)*maxContentAlpha=op;
+            CGRect r=gsNavConvertRectGS(iv,iv.bounds,pillsHost,usePresentation);
             if(navRectGS(r) && r.size.width>1 && r.size.height>1){
                 *box=CGRectIsEmpty(*box)?r:CGRectUnion(*box,r);
             }
         }
         return;
     }
-    for(UIView *c in v.subviews)gsNavContentBoxGS(c,btn,depth-1,box,hasLabel,hasNativeBg);
+    for(UIView *c in v.subviews)gsNavContentInHostGS(c,bar,pillsHost,depth-1,usePresentation,box,hasLabel,hasNativeBg,maxContentAlpha,anyAnim);
 }
-static CGRect gsNavButtonPlatterRectGS(CGRect contentBox,CGRect barBoundsInBtn,BOOL hasLabel){
+static CGRect gsNavButtonPlatterRectGS(CGRect contentBox,CGRect barBoundsInTarget,BOOL hasLabel){
     if(!navRectGS(contentBox))return CGRectZero;
     CGFloat minH=36.0;
     CGFloat h=MAX(minH,MIN(40.0,ceil(contentBox.size.height+12.0)));
@@ -302,9 +402,9 @@ static CGRect gsNavButtonPlatterRectGS(CGRect contentBox,CGRect barBoundsInBtn,B
     CGFloat cy=CGRectGetMidY(contentBox);
     CGFloat x=round(cx-w*0.5);
     CGFloat y=round(cy-h*0.5);
-    if(navRectGS(barBoundsInBtn)){
-        CGFloat minX=CGRectGetMinX(barBoundsInBtn)+6.0;
-        CGFloat maxX=CGRectGetMaxX(barBoundsInBtn)-6.0;
+    if(navRectGS(barBoundsInTarget)){
+        CGFloat minX=CGRectGetMinX(barBoundsInTarget)+6.0;
+        CGFloat maxX=CGRectGetMaxX(barBoundsInTarget)-6.0;
         if(w>(maxX-minX))w=MAX(h,maxX-minX);
         if(x<minX)x=minX;
         if(x+w>maxX)x=maxX-w;
@@ -345,22 +445,35 @@ static void applyBarBgGS(UIView *bg,UINavigationBar *bar,GSUNavState *state){
     if(glass)glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     state.barBgHost=bg;
 }
-static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state){
-    if(!btn || !bar)return;
-    BOOL isPhotoOverlay=[btn isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")];
-    if(!isPhotoOverlay)gsNavApplyLabelColorGS(btn,6);
-    GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
-    if(!pillsHost)return;
-    GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(btn,state,!isPhotoOverlay,YES);
-    if(btn.hidden || btn.alpha<0.01 || !navRectGS(btn.bounds) || btn.bounds.size.width<8 || btn.bounds.size.height<8){
-        if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
-        return;
+static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar *bar,GSUNavPillsHost *pillsHost,GSUNavState *state,BOOL usePresentation){
+    UIView *btn=entry.button;
+    if(!btn || !btn.window || ![btn isDescendantOfView:bar]){
+        if(entry.pill){[entry.pill removeFromSuperview];entry.pill=nil;}
+        return NO;
     }
-    // Remove any legacy in-button platter if ever attached.
-    GSPlatterRemove(btn);
-    CGRect box=CGRectZero;BOOL hasLabel=NO,hasNativeBg=NO;
-    gsNavContentBoxGS(btn,btn,6,&box,&hasLabel,&hasNativeBg);
-    CGRect rectInBtn=CGRectZero;
+    BOOL anyAnim=(btn.layer.animationKeys.count>0);
+    // Check live chain opacity from button up to navigation bar.
+    CGFloat btnChainAlpha=gsNavChainOpacityGS(btn,bar,usePresentation);
+    if(btnChainAlpha<0.02 || !navRectGS(btn.bounds) || btn.bounds.size.width<8 || btn.bounds.size.height<8){
+        if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+        return anyAnim;
+    }
+    // Locate owning _UINavigationBarContentView to guard against large-title morph spillover.
+    UIView *contentView=ancestorGS(btn,NSClassFromString(@"_UINavigationBarContentView"));
+    CGRect cvRect=CGRectZero;
+    if(contentView){
+        if(contentView.layer.animationKeys.count>0)anyAnim=YES;
+        cvRect=gsNavConvertRectGS(contentView,contentView.bounds,pillsHost,usePresentation);
+    }
+    CGRect boxInHost=CGRectZero;BOOL hasLabel=NO,hasNativeBg=NO;CGFloat maxContentAlpha=0.0;
+    gsNavContentInHostGS(btn,bar,pillsHost,6,usePresentation,&boxInHost,&hasLabel,&hasNativeBg,&maxContentAlpha,&anyAnim);
+    // If foreground text/icons have faded out (e.g. during pop transition), hide pill immediately — no ghost empty capsule!
+    CGFloat effAlpha=MIN(btnChainAlpha,maxContentAlpha);
+    if(effAlpha<0.04){
+        if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+        return anyAnim;
+    }
+    CGRect frameInHost=CGRectZero;
     if(hasNativeBg){
         suppressNavVevGS(btn,bar,state,6);
         UIView *sysBg=nil;
@@ -369,20 +482,29 @@ static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state
         }
         if(sysBg && navRectGS(sysBg.bounds) && sysBg.bounds.size.width>=16 && sysBg.bounds.size.height>=16){
             GSPlatterRemove(sysBg);
-            rectInBtn=[sysBg convertRect:sysBg.bounds toView:btn];
+            frameInHost=gsNavConvertRectGS(sysBg,sysBg.bounds,pillsHost,usePresentation);
         }
     }
-    if(CGRectIsEmpty(rectInBtn)){
-        if(CGRectIsEmpty(box)){
+    if(CGRectIsEmpty(frameInHost)){
+        if(CGRectIsEmpty(boxInHost)){
             if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
-            return;
+            return anyAnim;
         }
-        CGRect barInBtn=[bar convertRect:bar.bounds toView:btn];
-        rectInBtn=gsNavButtonPlatterRectGS(box,barInBtn,hasLabel);
+        frameInHost=gsNavButtonPlatterRectGS(boxInHost,pillsHost.bounds,hasLabel);
     }
-    if(!navRectGS(rectInBtn))return;
-    CGRect frameInHost=[btn convertRect:rectInBtn toView:pillsHost];
-    if(!navRectGS(frameInHost) || frameInHost.size.width<16 || frameInHost.size.height<16)return;
+    if(!navRectGS(frameInHost) || frameInHost.size.width<16 || frameInHost.size.height<16){
+        if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+        return anyAnim;
+    }
+    // Guard against large-title morph spillover: if the pill center drops into the large-title
+    // area below _UINavigationBarContentView during push/pop, keep it hidden until in the bar row.
+    if(navRectGS(cvRect)){
+        CGFloat midY=CGRectGetMidY(frameInHost);
+        if(midY>CGRectGetMaxY(cvRect)+8.0 || midY<CGRectGetMinY(cvRect)-8.0){
+            if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+            return YES;
+        }
+    }
     CGFloat radius=MIN(frameInHost.size.width,frameInHost.size.height)*0.5;
     if(!entry.pill){
         UIView *glass=(__bridge_transfer UIView *)GSCreatePlatter();
@@ -390,13 +512,9 @@ static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state
         entry.pill=glass;
     }
     UIView *pill=entry.pill;
-    // Compute effective alpha from button up to navigation bar so fade transitions track smoothly.
-    CGFloat effAlpha=btn.alpha;
-    for(UIView *p=btn.superview;p && p!=bar;p=p.superview){
-        if(p.hidden){effAlpha=0.0;break;}
-        effAlpha*=p.alpha;
-    }
     [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         if(pill.superview!=pillsHost){
             [pill removeFromSuperview];
             [pillsHost addSubview:pill];
@@ -404,7 +522,22 @@ static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state
         if(!CGRectEqualToRect(pill.frame,frameInHost))pill.frame=frameInHost;
         if(fabs(pill.alpha-effAlpha)>0.01)pill.alpha=effAlpha;
         GSConfigurePlatter((__bridge void *)pill,radius,24.0,85.0,68.0,55.0);
+        [CATransaction commit];
     }];
+    return anyAnim;
+}
+static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state){
+    if(!btn || !bar)return;
+    BOOL isPhotoOverlay=[btn isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")];
+    if(!isPhotoOverlay)gsNavApplyLabelColorGS(btn,6);
+    GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
+    if(!pillsHost)return;
+    GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(btn,state,!isPhotoOverlay,YES);
+    // Remove any legacy in-button platter if ever attached.
+    GSPlatterRemove(btn);
+    BOOL inTrans=navBarInTransitionGS(bar);
+    BOOL anyAnim=updateNavButtonPillLiveGS(entry,bar,pillsHost,state,inTrans);
+    if(inTrans || anyAnim)startNavDisplayLinkGS(bar,state,0.55);
 }
 static void scanNavButtonsGS(UIView *view,UINavigationBar *bar,GSUNavState *state,NSInteger depth){
     if(!view || depth<=0 || view.hidden || gsIsPlatterViewGS(view) || [view isKindOfClass:GSUNavPillsHost.class])return;
@@ -419,6 +552,84 @@ static void scanNavButtonsGS(UIView *view,UINavigationBar *bar,GSUNavState *stat
         return;
     }
     for(UIView *child in view.subviews)scanNavButtonsGS(child,bar,state,depth-1);
+}
+static void syncNavTransitionFrameGS(GSUNavState *state){
+    UINavigationBar *bar=(UINavigationBar *)state.owner;
+    if(!bar || ![bar isKindOfClass:UINavigationBar.class] || !bar.window || !GSOn(@"Navigation")){
+        [state stopDisplayLink];
+        return;
+    }
+    GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
+    if(!pillsHost){[state stopDisplayLink];return;}
+    // Also discover any newly inserted buttons inside _UINavigationBarContentView during transition.
+    for(UIView *branch in bar.subviews){
+        if([branch isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]){
+            scanNavButtonsGS(branch,bar,state,6);
+        }
+    }
+    __block BOOL anyAnim=navBarInTransitionGS(bar);
+    NSMutableIndexSet *dead=[NSMutableIndexSet indexSet];
+    [state.buttons enumerateObjectsUsingBlock:^(GSUNavButtonPlatter *b,NSUInteger idx,__unused BOOL *stop){
+        if(!b.inBarHost)return;
+        UIView *btn=b.button;
+        if(!btn || !btn.window || ![btn isDescendantOfView:bar]){
+            if(b.pill){[b.pill removeFromSuperview];b.pill=nil;}
+            [dead addIndex:idx];
+            return;
+        }
+        if(updateNavButtonPillLiveGS(b,bar,pillsHost,state,YES))anyAnim=YES;
+    }];
+    if(dead.count)[state.buttons removeObjectsAtIndexes:dead];
+    CFTimeInterval now=CACurrentMediaTime();
+    if(!anyAnim && now>=state.linkDeadline){
+        state.calmFrames++;
+        if(state.calmFrames>=3){
+            // One final model-layer settle pass so frames are exact after animation ends.
+            for(GSUNavButtonPlatter *b in state.buttons){
+                if(b.inBarHost && b.button)updateNavButtonPillLiveGS(b,bar,pillsHost,state,NO);
+            }
+            [state stopDisplayLink];
+        }
+    }else{
+        state.calmFrames=0;
+    }
+}
+static void navTransitionKickGS(UIView *view){
+    if(!view || !GSOn(@"Navigation"))return;
+    UINavigationBar *bar=(UINavigationBar *)ancestorGS(view,UINavigationBar.class);
+    if(!bar || !bar.window || shareBranch(bar))return;
+    GSUNavState *state=ensureNavStateGS(bar);
+    startNavDisplayLinkGS(bar,state,0.55);
+}
+static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview){
+    if(!btn || newSuperview)return;
+    UINavigationBar *bar=(UINavigationBar *)ancestorGS(btn,UINavigationBar.class);
+    if(!bar)return;
+    GSUNavState *state=objc_getAssociatedObject(bar,&navStateKey);
+    if(!state)return;
+    NSMutableIndexSet *dead=[NSMutableIndexSet indexSet];
+    [state.buttons enumerateObjectsUsingBlock:^(GSUNavButtonPlatter *b,NSUInteger idx,__unused BOOL *stop){
+        if(b.button==btn){
+            if(b.pill){[b.pill removeFromSuperview];b.pill=nil;}
+            [dead addIndex:idx];
+        }
+    }];
+    if(dead.count)[state.buttons removeObjectsAtIndexes:dead];
+    if(bar.window && GSOn(@"Navigation"))startNavDisplayLinkGS(bar,state,0.45);
+}
+static void navButtonStateChangedGS(UIView *btn){
+    if(!btn || !GSOn(@"Navigation"))return;
+    UINavigationBar *bar=(UINavigationBar *)ancestorGS(btn,UINavigationBar.class);
+    if(!bar || !bar.window || shareBranch(bar))return;
+    GSUNavState *state=objc_getAssociatedObject(bar,&navStateKey);
+    if(!state || !state.pillsHost)return;
+    for(GSUNavButtonPlatter *b in state.buttons){
+        if(b.button==btn && b.inBarHost){
+            BOOL anyAnim=updateNavButtonPillLiveGS(b,bar,state.pillsHost,state,navBarInTransitionGS(bar));
+            if(anyAnim || navBarInTransitionGS(bar))startNavDisplayLinkGS(bar,state,0.45);
+            return;
+        }
+    }
 }
 static void renderPhotoNavGS(UIView *button){
     if(![button isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")])return;
@@ -470,6 +681,7 @@ static void renderNavGS(UINavigationBar *bar,UIView *trigger){
     }
     ensureNavPillsHostGS(bar,state);
     pruneStaleNavPillsGS(bar,state);
+    if(navBarInTransitionGS(bar))startNavDisplayLinkGS(bar,state,0.55);
 }
 static void navGS(UIView *view){
     if(!view)return;
