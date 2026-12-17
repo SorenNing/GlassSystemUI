@@ -311,7 +311,13 @@ static void gsSyncBarBgVevPlatterGS(UIVisualEffectView *vev,GSUNavMaterial *m){
     CGRect b=navRectGS(target.bounds)?target.bounds:vev.bounds;
     if(!navRectGS(b) || b.size.width<20 || b.size.height<20)return;
     m.host=target;
-    UIView *glass=GSPlatterApply(target,b,0.0,22.0,75.0,58.0,45.0);
+    UIView *glass=objc_getAssociatedObject(target,&gsPlatterKey);
+    if(!glass){
+        glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
+        glass.userInteractionEnabled=NO;
+        objc_setAssociatedObject(target,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    glass=GSPlatterApply(target,b,0.0,22.0,75.0,58.0,45.0);
     if(glass){
         glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         if(glass.alpha<0.99)[UIView performWithoutAnimation:^{glass.alpha=1.0;}];

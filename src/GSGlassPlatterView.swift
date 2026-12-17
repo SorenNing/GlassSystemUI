@@ -16,8 +16,10 @@ public final class GSGlassPlatterView: UIView {
         shadowLayer.opacity = Float(shadow / 100)
         CATransaction.commit()
     }
+    private var animator: UIViewPropertyAnimator?
     private var fillStyle: UIUserInterfaceStyle?
     private var fillTransparency: CGFloat = -1
+    var useScrubbedBlur: Bool = false
     var transparency: CGFloat = 25 {
         didSet { if transparency != oldValue { fillTransparency = -1; setNeedsLayout() } }
     }
@@ -129,6 +131,32 @@ public final class GSGlassPlatterView: UIView {
     private func updateFill() {
         let style = traitCollection.userInterfaceStyle
         let clamped = min(max(transparency, 0), 100)
+        if useScrubbedBlur {
+            let needsAnimator = clamped > 0 && clamped < 100
+            let animatorAlive = !needsAnimator || (animator != nil && animator?.state == .active)
+            guard window != nil, (style != fillStyle || clamped != fillTransparency || !animatorAlive) else { return }
+            fillStyle = style
+            fillTransparency = clamped
+            UIView.performWithoutAnimation {
+                animator?.stopAnimation(true)
+                animator = nil
+                platter.alpha = 1
+                let material: UIBlurEffect.Style = style == .dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
+                platter.effect = nil
+                guard clamped < 100 else { return }
+                let effect = UIBlurEffect(style: material)
+                guard clamped > 0 else { platter.effect = effect; return }
+                let a = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak target = self.platter] in
+                    target?.effect = effect
+                }
+                a.scrubsLinearly = true
+                a.startAnimation()
+                a.pauseAnimation()
+                a.fractionComplete = 1 - clamped / 100
+                animator = a
+            }
+            return
+        }
         guard style != fillStyle || clamped != fillTransparency else { return }
         fillStyle = style
         fillTransparency = clamped

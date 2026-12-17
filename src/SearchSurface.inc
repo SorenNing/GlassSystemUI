@@ -26,6 +26,16 @@ static BOOL gsSearchExpectsDarkGlassGS(UITextField *field){
     if([resolved getWhite:&w alpha:&a] && a>0.2)return w>0.65;
     return NO;
 }
+static BOOL gsSearchIsSpotlightContextGS(UITextField *field){
+    if([bundle.lowercaseString containsString:@"spotlight"])return YES;
+    if([bundle isEqual:@"com.apple.springboard"]){
+        for(UIView *v=field;v;v=v.superview){
+            NSString *cls=NSStringFromClass(v.class);
+            if([cls containsString:@"SPUI"] || [cls containsString:@"SearchUI"] || [cls containsString:@"Spotlight"])return YES;
+        }
+    }
+    return NO;
+}
 // GS_SEARCH_GEOMETRY_BEGIN
 static BOOL gsSearchFiniteGS(CGRect r){
     return isfinite(r.origin.x) && isfinite(r.origin.y) && isfinite(r.size.width) && isfinite(r.size.height) && r.size.width>0 && r.size.height>0;
@@ -167,6 +177,31 @@ static void gsCollectSearchBgsGS(UIView *node,UITextField *field,BOOL library,NS
     if([node isKindOfClass:UIControl.class] || [node isKindOfClass:UILabel.class] || [node isKindOfClass:UITextView.class])return;
     for(UIView *s in node.subviews){if(*budget<=0)break;gsCollectSearchBgsGS(s,field,library,depth-1,budget,matches,seen);}
 }
+static void gsSearchCollectOuterAncestorsGS(UIView *field,NSHashTable<UIView *> *matches,NSMutableArray<NSString *> *seen){
+    UIView *cur=field.superview;
+    for(NSInteger depth=0;depth<5 && cur;depth++,cur=cur.superview){
+        if([cur isKindOfClass:UIWindow.class] || [cur isKindOfClass:UIScrollView.class])break;
+        CGRect inField=[cur convertRect:cur.bounds toView:field];
+        if(gsSearchFieldLooseRectGS(inField,field.bounds)){
+            for(UIView *sub in cur.subviews){
+                if(sub==field || [field isDescendantOfView:sub] || gsIsPlatterViewGS(sub))continue;
+                CGRect subRect=[sub convertRect:sub.bounds toView:field];
+                if(gsSearchFieldLooseRectGS(subRect,field.bounds)){
+                    if([sub isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(sub,@"MTMaterialView") || gsSearchNamedBackgroundGS(sub) || gsSearchPlainBgViewGS(sub)){
+                        [matches addObject:sub];
+                        if(seen && seen.count<6)[seen addObject:[NSString stringWithFormat:@"anc:%@(%.0fx%.0f)",NSStringFromClass(sub.class),sub.bounds.size.width,sub.bounds.size.height]];
+                    }
+                }
+            }
+            if([cur isKindOfClass:UIVisualEffectView.class] || gsSearchKindGS(cur,@"MTMaterialView") || gsSearchNamedBackgroundGS(cur)){
+                [matches addObject:cur];
+            }else if(gsSearchColorVisibleGS(cur.backgroundColor) || (cur.layer.backgroundColor && CGColorGetAlpha(cur.layer.backgroundColor)>0.01)){
+                cur.backgroundColor=UIColor.clearColor;
+                cur.layer.backgroundColor=nil;
+            }
+        }
+    }
+}
 static void gsCollectOuterSearchBarBgsGS(UIView *bar,UITextField *field,NSHashTable<UIView *> *matches){
     if(!bar || ![bar isKindOfClass:UISearchBar.class])return;
     for(UIView *child in bar.subviews){
@@ -226,6 +261,7 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         }
     }
     if(!library && context)gsCollectOuterSearchBarBgsGS(context,field,matches);
+    if(!library && spotlight)gsSearchCollectOuterAncestorsGS(field,matches,seen);
     BOOL needWrite=(state==nil) || !CGRectEqualToRect(state.lastBounds,field.bounds) || (objc_getAssociatedObject(field,&gsPlatterKey)==nil) || (!library && (gsSearchColorVisibleGS(field.backgroundColor) || field.background!=nil));
     if(!needWrite){
         for(UIView *v in matches)if(v.alpha>0.01){needWrite=YES;break;}
@@ -268,7 +304,7 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
     }
     CGFloat radius=MIN(field.bounds.size.height*0.5,24.0);
     UIView *glass=GSPlatterApply(field,field.bounds,radius,25.0,85.0,68.0,55.0);
-    if(glass && (spotlight || library || gsSearchExpectsDarkGlassGS(field))){
+    if(glass && (gsSearchIsSpotlightContextGS(field) || library || gsSearchExpectsDarkGlassGS(field))){
         if(glass.overrideUserInterfaceStyle!=UIUserInterfaceStyleDark){
             glass.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
             [glass setNeedsLayout];

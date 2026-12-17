@@ -5,6 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 extern "C" void *GSCreatePlatter(void);
+extern "C" void *GSCreateNavBarPlatter(void);
 extern "C" void GSConfigurePlatter(void *pointer,double radius,double transparency,double glow,double shade,double shadow);
 
 static NSDictionary *prefs;
@@ -302,7 +303,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.12 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.13 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
