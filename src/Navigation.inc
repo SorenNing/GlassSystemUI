@@ -1,10 +1,11 @@
 // Navigation bar (global across all apps — welded synchronously, zero delay, zero fallback):
-// 1. Weld full-width GlassPlatter directly onto _UIBarBackground (with FlexibleWidth|FlexibleHeight)
-//    so it appears on first frame (including large-title state) and never vanishes on scroll/dark mode.
-// 2. Weld GlassPlatter pills/circles directly onto _UIButtonBarButton & PXCuratedLibraryOverlayButton
-//    using non-hidden foreground bounds (never skipping fading-in text during back transitions).
-// 3. Plan 1: Recolor navigation bar buttons (text + icons) to adaptive UIColor.labelColor
-//    (pure black in light mode, pure white in dark mode), scoped strictly to nav bar buttons.
+// 1. Weld full-width GlassPlatter onto _UIBarBackground (with FlexibleWidth|FlexibleHeight).
+// 2. Place all nav button GlassPlatter pills/circles inside a dedicated GSUNavPillsHost
+//    inserted in UINavigationBar strictly BETWEEN _UIBarBackground and _UINavigationBarContentView,
+//    so button text/icons are physically always above glass and can NEVER be covered.
+// 3. Plan 1: Lock navigation bar & button tint/title/text color to adaptive UIColor.labelColor
+//    (pure black in light mode, pure white in dark mode) at both layout and setter level
+//    so UIKit system blue never flashes back.
 @class GSUNavMaterial;
 static void navGS(UIView *view);
 static void releaseNavMaterialGS(GSUNavMaterial *material);
@@ -24,9 +25,17 @@ static void releaseNavMaterialGS(GSUNavMaterial *material);
 @implementation GSUNavMaterial
 @end
 
+@interface GSUNavPillsHost : UIView
+@end
+@implementation GSUNavPillsHost
+- (UIView *)hitTest:(__unused CGPoint)point withEvent:(__unused UIEvent *)event { return nil; }
+@end
+
 @interface GSUNavButtonPlatter : NSObject
-@property(nonatomic,weak) UIView *host;
+@property(nonatomic,weak) UIView *button;
+@property(nonatomic,strong) UIView *pill;
 @property(nonatomic) BOOL tinted;
+@property(nonatomic) BOOL inBarHost;
 @end
 @implementation GSUNavButtonPlatter
 @end
@@ -34,6 +43,7 @@ static void releaseNavMaterialGS(GSUNavMaterial *material);
 @interface GSUNavState : NSObject
 @property(nonatomic,weak) UIView *owner;
 @property(nonatomic,weak) UIView *barBgHost;
+@property(nonatomic,strong) GSUNavPillsHost *pillsHost;
 @property(nonatomic,strong) NSMutableArray<GSUNavMaterial *> *materials;
 @property(nonatomic,strong) NSMutableArray<GSUNavButtonPlatter *> *buttons;
 @end
@@ -42,17 +52,23 @@ static void releaseNavMaterialGS(GSUNavMaterial *material);
     NSArray<GSUNavMaterial *> *mlist=[_materials copy];
     NSArray<GSUNavButtonPlatter *> *blist=[_buttons copy];
     UIView *bg=_barBgHost;
+    UIView *ph=_pillsHost;
     void (^cleanup)(void)=^{
         for(GSUNavMaterial *m in mlist)releaseNavMaterialGS(m);
-        for(GSUNavButtonPlatter *b in blist)if(b.host)GSPlatterRemove(b.host);
+        for(GSUNavButtonPlatter *b in blist){
+            if(b.pill)[b.pill removeFromSuperview];
+            if(!b.inBarHost && b.button)GSPlatterRemove(b.button);
+        }
+        if(ph)[ph removeFromSuperview];
         if(bg)GSPlatterRemove(bg);
     };
     if(NSThread.isMainThread)cleanup();
-    else if(mlist.count || blist.count || bg)dispatch_async(dispatch_get_main_queue(),cleanup);
+    else if(mlist.count || blist.count || bg || ph)dispatch_async(dispatch_get_main_queue(),cleanup);
 }
 @end
 
 static char navStateKey,navMaterialKey,navBreakerKey;
+static BOOL gNavRestoringColor=NO;
 static NSHashTable<UIView *> *navManagedGS(void){
     static NSHashTable<UIView *> *owners;static dispatch_once_t once;
     dispatch_once(&once,^{owners=[NSHashTable weakObjectsHashTable];});
@@ -69,6 +85,25 @@ static BOOL shareBranch(UIView *v){
     for(UIResponder *r=v;r;r=r.nextResponder){
         if([r isKindOfClass:UIActivityViewController.class] || [r isKindOfClass:NSClassFromString(@"UIActivityContentViewController")])return YES;
         if([r isKindOfClass:UIWindow.class])break;
+    }
+    return NO;
+}
+static BOOL gsIsNavButtonScopeGS(UIView *v){
+    if(!v || gNavRestoringColor || !GSOn(@"Navigation") || gsIsPlatterViewGS(v))return NO;
+    BOOL inBtn=NO;
+    UIView *cur=v;
+    for(NSInteger i=0;i<8 && cur;i++,cur=cur.superview){
+        if([cur isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")])return NO;
+        if([cur isKindOfClass:UISearchBar.class] || [cur isKindOfClass:UISegmentedControl.class])return NO;
+        if([cur isKindOfClass:NSClassFromString(@"_UIButtonBarButton")] ||
+           [cur isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")] ||
+           [cur isKindOfClass:NSClassFromString(@"_UIModernBarButton")]){
+            inBtn=YES;
+        }
+        if([cur isKindOfClass:UINavigationBar.class]){
+            if(shareBranch(cur))return NO;
+            return inBtn || (cur==v);
+        }
     }
     return NO;
 }
@@ -94,6 +129,7 @@ static void releaseNavMaterialGS(GSUNavMaterial *m){
 }
 static void gsNavRestoreLabelColorGS(UIView *v,NSInteger depth){
     if(!v || depth<=0 || gsIsPlatterViewGS(v))return;
+    BOOL prev=gNavRestoringColor;gNavRestoringColor=YES;
     if(v.tintColor && [v.tintColor isEqual:UIColor.labelColor])v.tintColor=nil;
     if([v isKindOfClass:UIButton.class]){
         UIButton *b=(UIButton *)v;
@@ -103,6 +139,7 @@ static void gsNavRestoreLabelColorGS(UIView *v,NSInteger depth){
         UILabel *l=(UILabel *)v;
         if([l.textColor isEqual:UIColor.labelColor])l.textColor=nil;
     }
+    gNavRestoringColor=prev;
     for(UIView *c in v.subviews)gsNavRestoreLabelColorGS(c,depth-1);
 }
 static void restoreNavGS(UIView *owner){
@@ -111,13 +148,16 @@ static void restoreNavGS(UIView *owner){
     for(GSUNavMaterial *m in state.materials)releaseNavMaterialGS(m);
     [state.materials removeAllObjects];
     for(GSUNavButtonPlatter *b in state.buttons){
-        if(b.host){
-            GSPlatterRemove(b.host);
-            if(b.tinted)gsNavRestoreLabelColorGS(b.host,6);
+        if(b.pill){[b.pill removeFromSuperview];b.pill=nil;}
+        if(b.button){
+            if(!b.inBarHost)GSPlatterRemove(b.button);
+            if(b.tinted)gsNavRestoreLabelColorGS(b.button,6);
         }
     }
     [state.buttons removeAllObjects];
+    if(state.pillsHost){[state.pillsHost removeFromSuperview];state.pillsHost=nil;}
     if(state.barBgHost){GSPlatterRemove(state.barBgHost);state.barBgHost=nil;}
+    if([owner isKindOfClass:UINavigationBar.class])gsNavRestoreLabelColorGS(owner,1);
     objc_setAssociatedObject(owner,&navStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static GSUNavState *ensureNavStateGS(UIView *owner){
@@ -131,9 +171,47 @@ static GSUNavState *ensureNavStateGS(UIView *owner){
     }
     return state;
 }
+// Ensure GSUNavPillsHost lives in UINavigationBar strictly behind _UINavigationBarContentView
+// and above _UIBarBackground so button glass NEVER obscures labels or icons.
+static GSUNavPillsHost *ensureNavPillsHostGS(UINavigationBar *bar,GSUNavState *state){
+    if(!bar || !state)return nil;
+    GSUNavPillsHost *host=state.pillsHost;
+    if(!host){
+        host=[[GSUNavPillsHost alloc] initWithFrame:bar.bounds];
+        host.backgroundColor=UIColor.clearColor;
+        host.userInteractionEnabled=NO;
+        host.clipsToBounds=NO;
+        host.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        state.pillsHost=host;
+    }
+    UIView *barBg=nil,*contentView=nil;
+    for(UIView *sub in bar.subviews){
+        if(!barBg && [sub isKindOfClass:NSClassFromString(@"_UIBarBackground")])barBg=sub;
+        if(!contentView && [sub isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")])contentView=sub;
+    }
+    [UIView performWithoutAnimation:^{
+        if(!CGRectEqualToRect(host.frame,bar.bounds))host.frame=bar.bounds;
+        if(host.superview!=bar){
+            [host removeFromSuperview];
+            if(contentView)[bar insertSubview:host belowSubview:contentView];
+            else if(barBg)[bar insertSubview:host aboveSubview:barBg];
+            else [bar insertSubview:host atIndex:0];
+        }else{
+            NSUInteger hIdx=[bar.subviews indexOfObjectIdenticalTo:host];
+            NSUInteger bgIdx=barBg?[bar.subviews indexOfObjectIdenticalTo:barBg]:NSNotFound;
+            NSUInteger cvIdx=contentView?[bar.subviews indexOfObjectIdenticalTo:contentView]:NSNotFound;
+            if(cvIdx!=NSNotFound && hIdx>cvIdx){
+                [bar insertSubview:host belowSubview:contentView];
+            }else if(bgIdx!=NSNotFound && hIdx<bgIdx){
+                [bar insertSubview:host aboveSubview:barBg];
+            }
+        }
+    }];
+    return host;
+}
 // Suppress native blur inside a view so GlassPlatter never stacks double blur.
 static void suppressNavVevGS(UIView *root,UIView *owner,GSUNavState *state,NSInteger depth){
-    if(!root || depth<=0 || gsIsPlatterViewGS(root))return;
+    if(!root || depth<=0 || gsIsPlatterViewGS(root) || [root isKindOfClass:GSUNavPillsHost.class])return;
     if([root isKindOfClass:UIVisualEffectView.class]){
         UIVisualEffectView *vev=(UIVisualEffectView *)root;
         BOOL hasDirectBlur=[vev.effect isKindOfClass:UIBlurEffect.class];
@@ -163,13 +241,14 @@ static void suppressNavVevGS(UIView *root,UIView *owner,GSUNavState *state,NSInt
 }
 // Plan 1: Adaptive black/white (labelColor) for navigation bar buttons (text + icons).
 static void gsNavApplyLabelColorGS(UIView *v,NSInteger depth){
-    if(!v || depth<=0 || gsIsPlatterViewGS(v))return;
+    if(!v || depth<=0 || gsIsPlatterViewGS(v) || [v isKindOfClass:GSUNavPillsHost.class])return;
     UIColor *fg=UIColor.labelColor;
     if(!v.tintColor || ![v.tintColor isEqual:fg])v.tintColor=fg;
     if([v isKindOfClass:UIButton.class]){
         UIButton *b=(UIButton *)v;
         if(![[b titleColorForState:UIControlStateNormal] isEqual:fg])[b setTitleColor:fg forState:UIControlStateNormal];
         if(![[b titleColorForState:UIControlStateHighlighted] isEqual:fg])[b setTitleColor:fg forState:UIControlStateHighlighted];
+        if(![[b titleColorForState:UIControlStateSelected] isEqual:fg])[b setTitleColor:fg forState:UIControlStateSelected];
     }else if([v isKindOfClass:UILabel.class]){
         UILabel *l=(UILabel *)v;
         if(!l.textColor || ![l.textColor isEqual:fg])l.textColor=fg;
@@ -182,7 +261,7 @@ static void gsNavApplyLabelColorGS(UIView *v,NSInteger depth){
 // Compute tight foreground content rect inside a nav button (does NOT skip fading-in alpha<0.02
 // labels/images so pop transitions never render half-width capsules).
 static void gsNavContentBoxGS(UIView *v,UIView *btn,NSInteger depth,CGRect *box,BOOL *hasLabel,BOOL *hasNativeBg){
-    if(!v || depth<=0 || v.hidden || gsIsPlatterViewGS(v))return;
+    if(!v || depth<=0 || v.hidden || gsIsPlatterViewGS(v) || [v isKindOfClass:GSUNavPillsHost.class])return;
     if([v isKindOfClass:NSClassFromString(@"_UISystemBackgroundView")] || [v isKindOfClass:UIVisualEffectView.class]){
         *hasNativeBg=YES;return;
     }
@@ -232,13 +311,32 @@ static CGRect gsNavButtonPlatterRectGS(CGRect contentBox,CGRect barBoundsInBtn,B
     }
     return CGRectMake(x,y,w,h);
 }
-static void recordNavButtonHostGS(UIView *host,GSUNavState *state,BOOL tinted){
+static GSUNavButtonPlatter *ensureNavButtonEntryGS(UIView *btn,GSUNavState *state,BOOL tinted,BOOL inBarHost){
     for(GSUNavButtonPlatter *b in state.buttons){
-        if(b.host==host){if(tinted)b.tinted=YES;return;}
+        if(b.button==btn){
+            if(tinted)b.tinted=YES;
+            b.inBarHost=inBarHost;
+            return b;
+        }
     }
     GSUNavButtonPlatter *b=[GSUNavButtonPlatter new];
-    b.host=host;b.tinted=tinted;
+    b.button=btn;b.tinted=tinted;b.inBarHost=inBarHost;
     [state.buttons addObject:b];
+    return b;
+}
+static void pruneStaleNavPillsGS(UINavigationBar *bar,GSUNavState *state){
+    NSMutableIndexSet *dead=[NSMutableIndexSet indexSet];
+    [state.buttons enumerateObjectsUsingBlock:^(GSUNavButtonPlatter *b,NSUInteger idx,__unused BOOL *stop){
+        if(!b.inBarHost)return;
+        UIView *btn=b.button;
+        if(!btn || !btn.window || ![btn isDescendantOfView:bar]){
+            if(b.pill){[b.pill removeFromSuperview];b.pill=nil;}
+            [dead addIndex:idx];
+        }else if(btn.hidden || btn.alpha<0.01){
+            if(b.pill && b.pill.alpha>0.0)[UIView performWithoutAnimation:^{b.pill.alpha=0.0;}];
+        }
+    }];
+    if(dead.count)[state.buttons removeObjectsAtIndexes:dead];
 }
 static void applyBarBgGS(UIView *bg,UINavigationBar *bar,GSUNavState *state){
     if(!bg || !bar || !navRectGS(bg.bounds) || bg.bounds.size.width<20 || bg.bounds.size.height<20)return;
@@ -248,36 +346,68 @@ static void applyBarBgGS(UIView *bg,UINavigationBar *bar,GSUNavState *state){
     state.barBgHost=bg;
 }
 static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state){
-    if(!btn || !bar || btn.hidden || !navRectGS(btn.bounds) || btn.bounds.size.width<8 || btn.bounds.size.height<8)return;
+    if(!btn || !bar)return;
     BOOL isPhotoOverlay=[btn isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")];
+    if(!isPhotoOverlay)gsNavApplyLabelColorGS(btn,6);
+    GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
+    if(!pillsHost)return;
+    GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(btn,state,!isPhotoOverlay,YES);
+    if(btn.hidden || btn.alpha<0.01 || !navRectGS(btn.bounds) || btn.bounds.size.width<8 || btn.bounds.size.height<8){
+        if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+        return;
+    }
+    // Remove any legacy in-button platter if ever attached.
+    GSPlatterRemove(btn);
     CGRect box=CGRectZero;BOOL hasLabel=NO,hasNativeBg=NO;
     gsNavContentBoxGS(btn,btn,6,&box,&hasLabel,&hasNativeBg);
-    if(!isPhotoOverlay)gsNavApplyLabelColorGS(btn,6);
+    CGRect rectInBtn=CGRectZero;
     if(hasNativeBg){
         suppressNavVevGS(btn,bar,state,6);
         UIView *sysBg=nil;
         for(UIView *c in btn.subviews){
             if([c isKindOfClass:NSClassFromString(@"_UISystemBackgroundView")]){sysBg=c;break;}
         }
-        UIView *targetHost=sysBg ?: btn;
-        if(navRectGS(targetHost.bounds) && targetHost.bounds.size.width>=16 && targetHost.bounds.size.height>=16){
-            CGFloat r=MIN(targetHost.bounds.size.width,targetHost.bounds.size.height)*0.5;
-            if(targetHost.clipsToBounds)targetHost.clipsToBounds=NO;
-            GSPlatterApply(targetHost,targetHost.bounds,r,24.0,85.0,68.0,55.0);
-            recordNavButtonHostGS(targetHost,state,!isPhotoOverlay);
-            return;
+        if(sysBg && navRectGS(sysBg.bounds) && sysBg.bounds.size.width>=16 && sysBg.bounds.size.height>=16){
+            GSPlatterRemove(sysBg);
+            rectInBtn=[sysBg convertRect:sysBg.bounds toView:btn];
         }
     }
-    if(CGRectIsEmpty(box))return;
-    CGRect barInBtn=[bar convertRect:bar.bounds toView:btn];
-    CGRect target=gsNavButtonPlatterRectGS(box,barInBtn,hasLabel);
-    if(!navRectGS(target))return;
-    if(btn.clipsToBounds)btn.clipsToBounds=NO;
-    GSPlatterApply(btn,target,target.size.height*0.5,24.0,85.0,68.0,55.0);
-    recordNavButtonHostGS(btn,state,!isPhotoOverlay);
+    if(CGRectIsEmpty(rectInBtn)){
+        if(CGRectIsEmpty(box)){
+            if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+            return;
+        }
+        CGRect barInBtn=[bar convertRect:bar.bounds toView:btn];
+        rectInBtn=gsNavButtonPlatterRectGS(box,barInBtn,hasLabel);
+    }
+    if(!navRectGS(rectInBtn))return;
+    CGRect frameInHost=[btn convertRect:rectInBtn toView:pillsHost];
+    if(!navRectGS(frameInHost) || frameInHost.size.width<16 || frameInHost.size.height<16)return;
+    CGFloat radius=MIN(frameInHost.size.width,frameInHost.size.height)*0.5;
+    if(!entry.pill){
+        UIView *glass=(__bridge_transfer UIView *)GSCreatePlatter();
+        glass.userInteractionEnabled=NO;
+        entry.pill=glass;
+    }
+    UIView *pill=entry.pill;
+    // Compute effective alpha from button up to navigation bar so fade transitions track smoothly.
+    CGFloat effAlpha=btn.alpha;
+    for(UIView *p=btn.superview;p && p!=bar;p=p.superview){
+        if(p.hidden){effAlpha=0.0;break;}
+        effAlpha*=p.alpha;
+    }
+    [UIView performWithoutAnimation:^{
+        if(pill.superview!=pillsHost){
+            [pill removeFromSuperview];
+            [pillsHost addSubview:pill];
+        }
+        if(!CGRectEqualToRect(pill.frame,frameInHost))pill.frame=frameInHost;
+        if(fabs(pill.alpha-effAlpha)>0.01)pill.alpha=effAlpha;
+        GSConfigurePlatter((__bridge void *)pill,radius,24.0,85.0,68.0,55.0);
+    }];
 }
 static void scanNavButtonsGS(UIView *view,UINavigationBar *bar,GSUNavState *state,NSInteger depth){
-    if(!view || depth<=0 || view.hidden || gsIsPlatterViewGS(view))return;
+    if(!view || depth<=0 || view.hidden || gsIsPlatterViewGS(view) || [view isKindOfClass:GSUNavPillsHost.class])return;
     if([view isKindOfClass:NSClassFromString(@"_UIBarBackground")] || [view isKindOfClass:UISearchBar.class] || [view isKindOfClass:UISegmentedControl.class])return;
     if([view isKindOfClass:NSClassFromString(@"_UIButtonBarButton")] ||
        [view isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")]){
@@ -306,7 +436,7 @@ static void renderPhotoNavGS(UIView *button){
         CGFloat r=MIN(host.bounds.size.width,host.bounds.size.height)*0.5;
         if(host.clipsToBounds)host.clipsToBounds=NO;
         GSPlatterApply(host,host.bounds,r,24.0,85.0,68.0,55.0);
-        recordNavButtonHostGS(host,state,NO);
+        ensureNavButtonEntryGS(host,state,NO,NO);
     }
 }
 static void renderNavGS(UINavigationBar *bar,UIView *trigger){
@@ -316,14 +446,19 @@ static void renderNavGS(UINavigationBar *bar,UIView *trigger){
     // Never tear down on circuit-break; only pause redundant writes briefly.
     if(!gsCircuitCheckGS(bar,&navBreakerKey,240,1.0,@"nav"))return;
     GSUNavState *state=ensureNavStateGS(bar);
+    // Plan 1: Lock bar tintColor so UIKit never flashes system blue on buttons.
+    if(!bar.tintColor || ![bar.tintColor isEqual:UIColor.labelColor])bar.tintColor=UIColor.labelColor;
+    ensureNavPillsHostGS(bar,state);
     // Fast direct path when triggered by _UIBarBackground or _UIButtonBarButton directly.
     if(trigger && [trigger isKindOfClass:NSClassFromString(@"_UIBarBackground")]){
         applyBarBgGS(trigger,bar,state);
+        ensureNavPillsHostGS(bar,state);
         return;
     }
     if(trigger && ([trigger isKindOfClass:NSClassFromString(@"_UIButtonBarButton")] ||
                    [trigger isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")])){
         applyNavButtonGS(trigger,bar,state);
+        pruneStaleNavPillsGS(bar,state);
         return;
     }
     for(UIView *branch in bar.subviews){
@@ -333,6 +468,8 @@ static void renderNavGS(UINavigationBar *bar,UIView *trigger){
             scanNavButtonsGS(branch,bar,state,6);
         }
     }
+    ensureNavPillsHostGS(bar,state);
+    pruneStaleNavPillsGS(bar,state);
 }
 static void navGS(UIView *view){
     if(!view)return;

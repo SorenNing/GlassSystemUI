@@ -39,8 +39,6 @@ static void updateDockGS(UINavigationController *nav){
     GSUDockHost *g=objc_getAssociatedObject(nav,&previousDock);
     if(g && g.adjusting)return;
     BOOL valid=vc && nav.viewIfLoaded.window && nav.viewIfLoaded.bounds.size.height>300 && !keepTop(vc) && !shareBranch(nav.navigationBar);
-    UISearchBar *current=sc.searchBar ?: g.bar;
-    valid=valid && !current.showsScopeBar && current.scopeButtonTitles.count<=1;
     if(g && (g.stopped || !valid || g.owner!=vc || (g.item && (g.item!=item || g.controller!=sc)))){
         [g stop];objc_setAssociatedObject(nav,&previousDock,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);g=nil;
     }
@@ -54,10 +52,6 @@ static void updateDockGS(UINavigationController *nav){
         if(GSDiagOn() && sc)GSLog(@"dock",@"skip-no-bar",[NSString stringWithFormat:@"rej=%d",b?dockRejectedGS(b):0]);
         return;
     }
-    if(b.showsScopeBar || b.scopeButtonTitles.count>1){
-        GSLog(@"dock",@"skip-scope",NSStringFromClass(b.class));
-        return;
-    }
     if(!sc && (!b.window || b.window!=nav.view.window || b.bounds.size.width<160 || b.hidden)){
         GSLog(@"dock",@"skip-bare-hidden",[NSString stringWithFormat:@"cls=%@ w=%.0f h=%d",NSStringFromClass(b.class),b.bounds.size.width,b.hidden]);
         return;
@@ -67,7 +61,6 @@ static void updateDockGS(UINavigationController *nav){
         if(!head || !(head==b || ([b isDescendantOfView:head] && head.bounds.size.height<=b.bounds.size.height+24)))return;
     }
     g=[GSUDockHost new];g.owner=vc;g.navigation=nav;g.item=sc?item:nil;g.bar=b;g.controller=sc;
-    g.nativeRules=[NSMutableArray array];g.backgroundColor=UIColor.clearColor;
     objc_setAssociatedObject(nav,&previousDock,g,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSHashTable<UINavigationController *> *navs=gsDockedNavsGS();
     if(![navs containsObject:nav])[navs addObject:nav];
@@ -101,7 +94,7 @@ static void registerBarGS(UISearchBar *bar){
     if(dockRejectedGS(bar))return;
     GSUDockHost *g=dockHostGS(bar);
     if(g){
-        if(!g.adjusting && (bar.superview!=g || !CGRectEqualToRect(bar.frame,g.bounds)))[g refresh];
+        if(!g.adjusting)[g refresh];
         return;
     }
     if(!bar.window || !GSOn(@"Floating") || !GSOn(@"Search"))return;

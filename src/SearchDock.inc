@@ -1,5 +1,9 @@
-// A layout-only host for the actual native bar. Never supplies extra material.
-// Welded at the bottom: zero reclaim fallback, zero destructive circuit-break teardown.
+// Option B: Floating bottom GlassPlatter search capsule proxy.
+// NEVER reparents or mutates constraints on the native UISearchBar — eliminating
+// all top/side misalignment when UIKit reclaims or relays out the navigation bar.
+// While inactive: native UISearchBar stays in place with alpha=0, proxy capsule floats at bottom.
+// On tap: activates native UISearchController + focuses searchTextField; proxy hides while active
+// and reappears automatically when search ends.
 static char gsDockLink,gsDockBreakerKey;
 static BOOL gsNear(CGFloat a,CGFloat b){return fabs(a-b)<.5;}
 // GS_DOCK_GEOMETRY_BEGIN
@@ -28,14 +32,11 @@ static BOOL gsDockTargetGS(CGRect root,CGRect safe,CGRect tab,CGRect keyboard,CG
 @property(nonatomic,weak) UIViewController *owner;
 @property(nonatomic,weak) UINavigationItem *item;
 @property(nonatomic,weak) UISearchController *controller;
-@property(nonatomic,strong) UISearchBar *bar;
-@property(nonatomic,strong) UIView *nativeParent;
-@property(nonatomic) NSUInteger nativeIndex;
-@property(nonatomic) CGRect nativeFrame;
-@property(nonatomic) BOOL nativeMask,adjusting,stopped,reserved,captured;
-@property(nonatomic,strong) NSMutableArray<NSLayoutConstraint *> *nativeRules;
-@property(nonatomic,weak) UITableView *table;
-@property(nonatomic,strong) UIView *header;
+@property(nonatomic,weak) UISearchBar *bar;
+@property(nonatomic,strong) UIImageView *iconView;
+@property(nonatomic,strong) UILabel *placeholderLabel;
+@property(nonatomic,strong) UIImageView *micView;
+@property(nonatomic) BOOL adjusting,stopped,reserved,barSuppressed;
 @property(nonatomic,weak) UIViewController *insetOwner;
 @property(nonatomic) CGFloat insetBase,insetAdded;
 @property(nonatomic) CGRect keyboardFrame;
@@ -57,43 +58,120 @@ static GSUDockHost *dockHostGS(UISearchBar *bar){
 static BOOL dockRejectedGS(__unused UISearchBar *bar){
     return NO;
 }
-static UIView *gsDockViewGS(id item){
-    if([item isKindOfClass:UILayoutGuide.class])return [(UILayoutGuide *)item owningView];
-    return [item isKindOfClass:UIView.class]?item:nil;
+@implementation GSUDockHost
+- (instancetype)initWithFrame:(CGRect)frame {
+    if((self=[super initWithFrame:frame])){
+        self.backgroundColor=UIColor.clearColor;
+        self.clipsToBounds=NO;
+        self.accessibilityTraits=UIAccessibilityTraitSearchField;
+        self.isAccessibilityElement=YES;
+
+        UIImageSymbolConfiguration *symCfg=[UIImageSymbolConfiguration configurationWithPointSize:17.0 weight:UIImageSymbolWeightMedium];
+        UIImage *mag=[UIImage systemImageNamed:@"magnifyingglass" withConfiguration:symCfg];
+        _iconView=[[UIImageView alloc] initWithImage:mag];
+        _iconView.tintColor=UIColor.secondaryLabelColor;
+        _iconView.contentMode=UIViewContentModeCenter;
+        _iconView.userInteractionEnabled=NO;
+        [self addSubview:_iconView];
+
+        _placeholderLabel=[[UILabel alloc] init];
+        _placeholderLabel.font=[UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
+        _placeholderLabel.textColor=UIColor.secondaryLabelColor;
+        _placeholderLabel.text=@"搜索";
+        _placeholderLabel.userInteractionEnabled=NO;
+        [self addSubview:_placeholderLabel];
+
+        UIImage *mic=[UIImage systemImageNamed:@"mic.fill" withConfiguration:symCfg];
+        _micView=[[UIImageView alloc] initWithImage:mic];
+        _micView.tintColor=UIColor.secondaryLabelColor;
+        _micView.contentMode=UIViewContentModeCenter;
+        _micView.userInteractionEnabled=NO;
+        [self addSubview:_micView];
+
+        UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(activateSearchProxy)];
+        [self addGestureRecognizer:tap];
+    }
+    return self;
 }
-static BOOL gsDockInsideGS(UIView *view,UISearchBar *bar){return view==bar || [view isDescendantOfView:bar];}
-static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
-    UIView *a=gsDockViewGS(c.firstItem),*b=gsDockViewGS(c.secondItem);
-    if(!a)return NO;if(!b)return c.secondItem==nil;
-    for(UIView *v=a;v;v=v.superview)if(v==b || [b isDescendantOfView:v])return YES;
+- (void)dealloc {[NSNotificationCenter.defaultCenter removeObserver:self];}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b=self.bounds;
+    if(!gsSearchFiniteGS(b) || b.size.width<80 || b.size.height<24)return;
+    GSPlatterApply(self,b,b.size.height*0.5,24.0,85.0,68.0,55.0);
+    CGFloat cy=b.size.height*0.5;
+    _iconView.frame=CGRectMake(16.0,round(cy-12.0),24.0,24.0);
+    _micView.frame=CGRectMake(b.size.width-40.0,round(cy-12.0),24.0,24.0);
+    CGFloat labelX=CGRectGetMaxX(_iconView.frame)+8.0;
+    CGFloat labelW=MAX(40.0,CGRectGetMinX(_micView.frame)-labelX-8.0);
+    _placeholderLabel.frame=CGRectMake(labelX,round(cy-13.0),labelW,26.0);
+    [self bringSubviewToFront:_iconView];
+    [self bringSubviewToFront:_placeholderLabel];
+    [self bringSubviewToFront:_micView];
+}
+- (void)syncPlaceholder {
+    UISearchBar *b=self.bar;
+    NSString *ph=b.placeholder.length?b.placeholder:b.searchTextField.placeholder;
+    if(!ph.length)ph=@"搜索";
+    if(![_placeholderLabel.text isEqualToString:ph]){
+        _placeholderLabel.text=ph;
+        self.accessibilityLabel=ph;
+    }
+}
+- (BOOL)isSearchActive {
+    UISearchController *sc=self.controller;
+    UISearchBar *b=self.bar;
+    if(sc && (sc.active || sc.isBeingPresented) && !sc.isBeingDismissed)return YES;
+    if(b && (b.searchTextField.isFirstResponder || b.isFirstResponder))return YES;
     return NO;
 }
-@implementation GSUDockHost
-- (void)dealloc {[NSNotificationCenter.defaultCenter removeObserver:self];}
-- (void)captureNativePlacement {
-    UISearchBar *b=self.bar;UIView *parent=b.superview;
-    if(self.captured || !parent || parent==self)return;
-    self.captured=YES;self.nativeParent=parent;self.nativeIndex=[parent.subviews indexOfObjectIdenticalTo:b];
-    self.nativeFrame=b.frame;self.nativeMask=b.translatesAutoresizingMaskIntoConstraints;
-    for(UIView *v=b;v && ![v isKindOfClass:UIWindow.class];v=v.superview){
-        for(NSLayoutConstraint *c in v.constraints){
-            UIView *first=gsDockViewGS(c.firstItem),*second=gsDockViewGS(c.secondItem);
-            BOOL touches=first==b || second==b;
-            BOOL internal=first && second && gsDockInsideGS(first,b) && gsDockInsideGS(second,b);
-            if(c.active && touches && !internal){[self.nativeRules addObject:c];c.active=NO;}
-        }
+- (void)restoreNativeBarVisibility {
+    UISearchBar *b=self.bar;
+    if(b && self.barSuppressed){
+        self.barSuppressed=NO;
+        [UIView performWithoutAnimation:^{
+            if(b.alpha<0.99)b.alpha=1.0;
+            if(!b.userInteractionEnabled)b.userInteractionEnabled=YES;
+        }];
     }
-    UITableView *table=(UITableView *)ancestorGS(b,UITableView.class);UIView *head=table.tableHeaderView;
-    if(head && (head==b || ([b isDescendantOfView:head] && head.bounds.size.height<=b.bounds.size.height+24))){self.table=table;self.header=head;table.tableHeaderView=nil;}
+}
+- (void)suppressNativeBarVisibility {
+    UISearchBar *b=self.bar;
+    if(!b)return;
+    self.barSuppressed=YES;
+    [UIView performWithoutAnimation:^{
+        if(b.alpha>0.01)b.alpha=0.0;
+        if(b.userInteractionEnabled)b.userInteractionEnabled=NO;
+    }];
+}
+- (void)activateSearchProxy {
+    if(self.stopped)return;
+    UISearchController *sc=self.controller;
+    UISearchBar *b=self.bar;
+    if(!b)return;
+    [self restoreNativeBarVisibility];
+    [UIView performWithoutAnimation:^{
+        self.alpha=0.0;
+        self.userInteractionEnabled=NO;
+    }];
+    if(sc && !sc.active)sc.active=YES;
+    if(b.searchTextField && !b.searchTextField.isFirstResponder){
+        [b.searchTextField becomeFirstResponder];
+    }else if(!b.isFirstResponder){
+        [b becomeFirstResponder];
+    }
+    __weak UISearchBar *weakBar=b;
+    dispatch_async(dispatch_get_main_queue(),^{
+        UISearchBar *sb=weakBar;
+        if(!sb || !sb.window)return;
+        if(sb.searchTextField && !sb.searchTextField.isFirstResponder){
+            [sb.searchTextField becomeFirstResponder];
+        }
+    });
+    GSLog(@"dock",@"proxy-activated",NSStringFromClass(b.class));
 }
 - (UIView *)hostRoot {
-    UIView *root=self.navigation.viewIfLoaded;UISearchController *sc=self.controller;
-    if((sc.active || sc.isBeingPresented) && !sc.isBeingDismissed){
-        UIView *presented=sc.presentationController.containerView;
-        if(!presented.window)presented=sc.viewIfLoaded;
-        if(presented.window && presented.window==root.window && presented.bounds.size.height>240 && ![presented isKindOfClass:UIScrollView.class] && ![presented isKindOfClass:UIWindow.class])root=presented;
-    }
-    return root;
+    return self.navigation.viewIfLoaded;
 }
 - (void)releaseInset {
     UIViewController *vc=self.insetOwner;
@@ -104,8 +182,7 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
     self.reserved=NO;self.insetOwner=nil;self.insetAdded=0;
 }
 - (void)reserveInset:(CGFloat)extra {
-    UIViewController *vc=self.controller.active?self.controller.searchResultsController:nil;
-    if(!vc.viewIfLoaded.window || vc.viewIfLoaded.window!=self.window)vc=self.owner;
+    UIViewController *vc=self.owner;
     if(self.insetOwner!=vc)[self releaseInset];
     if(!vc)return;
     UIEdgeInsets insets=vc.additionalSafeAreaInsets;
@@ -117,23 +194,14 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
     if(self.stopped)return;self.stopped=YES;self.adjusting=YES;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [self releaseInset];
+    [self restoreNativeBarVisibility];
     UISearchBar *b=self.bar;
     if(b){
         GSUDockLink *link=objc_getAssociatedObject(b,&gsDockLink);
         if(link && link.host==self)link.host=nil;
         objc_setAssociatedObject(b.searchTextField,&gsDockSource,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if(b.superview==self && self.captured){
-            [b removeFromSuperview];
-            b.translatesAutoresizingMaskIntoConstraints=self.nativeMask;
-            if(self.nativeParent){
-                NSUInteger idx=MIN(self.nativeIndex,self.nativeParent.subviews.count);
-                [self.nativeParent insertSubview:b atIndex:idx];
-            }
-            if(self.nativeMask)b.frame=self.nativeFrame;
-            for(NSLayoutConstraint *c in self.nativeRules)if(gsDockConstraintValid(c))c.active=YES;
-            if(self.table && self.header && !self.table.tableHeaderView)self.table.tableHeaderView=self.header;
-        }
     }
+    GSPlatterRemove(self);
     [self removeFromSuperview];
     self.adjusting=NO;
 }
@@ -155,10 +223,20 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
     UISearchController *sc=self.controller;
     UISearchBar *b=self.bar;UIView *root=[self hostRoot];
     if(!b || !root || !root.window || (self.item && self.item.searchController!=sc)){[self stop];return;}
-    if(b.showsScopeBar || b.scopeButtonTitles.count>1){[self stop];return;}
-    // Never tear down on circuit-break; just skip redundant writes in the same burst.
     if(!gsCircuitCheckGS(self,&gsDockBreakerKey,120,1.0,@"dock"))return;
     self.adjusting=YES;
+    [self syncPlaceholder];
+    BOOL active=[self isSearchActive];
+    if(active){
+        [self restoreNativeBarVisibility];
+        [UIView performWithoutAnimation:^{
+            if(self.alpha>0.01)self.alpha=0.0;
+            if(self.userInteractionEnabled)self.userInteractionEnabled=NO;
+        }];
+        GSField(b.searchTextField);
+        self.adjusting=NO;
+        return;
+    }
     UIWindow *w=root.window;
     CGRect safe=[w convertRect:UIEdgeInsetsInsetRect(w.bounds,w.safeAreaInsets) toView:root];
     safe=CGRectIntersection(safe,root.bounds);
@@ -183,27 +261,24 @@ static BOOL gsDockConstraintValid(NSLayoutConstraint *c){
         }
     }
     CGRect target=CGRectZero;CGFloat reserve=60;
-    if(!gsDockTargetGS(root.bounds,safe,tabRect,kbRect,&target,&reserve)){self.adjusting=NO;return;}
+    if(!gsDockTargetGS(root.bounds,safe,tabRect,kbRect,&target,&reserve)){
+        [self restoreNativeBarVisibility];
+        self.adjusting=NO;return;
+    }
+    [self suppressNativeBarVisibility];
     [UIView performWithoutAnimation:^{
         if(self.superview!=root){[self removeFromSuperview];[root addSubview:self];}
-        if(b.superview!=self){
-            [self captureNativePlacement];[b removeFromSuperview];[self addSubview:b];
-            b.translatesAutoresizingMaskIntoConstraints=YES;
-        }
         if(!CGRectEqualToRect(self.frame,target))self.frame=target;
-        CGRect barRect=self.bounds;
-        if(!CGRectEqualToRect(b.frame,barRect))b.frame=barRect;
-        if(b.alpha<0.95)b.alpha=1.0;
-        if(b.hidden)b.hidden=NO;
+        if(self.alpha<0.99)self.alpha=1.0;
+        if(!self.userInteractionEnabled)self.userInteractionEnabled=YES;
         if(root.subviews.lastObject!=self)[root bringSubviewToFront:self];
     }];
     if(!objc_getAssociatedObject(b.searchTextField,&gsDockSource)){
         objc_setAssociatedObject(b.searchTextField,&gsDockSource,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    GSField(b.searchTextField);
     CGFloat extra=MAX(reserve,MIN(78,uncovered-CGRectGetMinY(target)));
     [self reserveInset:extra];
-    GSLog(@"dock",@"placed",[NSString stringWithFormat:@"bar=%@ rect=%.0f,%.0f,%.0f,%.0f res=%.0f",NSStringFromClass(b.class),target.origin.x,target.origin.y,target.size.width,target.size.height,extra]);
+    GSLog(@"dock",@"proxy-placed",[NSString stringWithFormat:@"bar=%@ rect=%.0f,%.0f,%.0f,%.0f res=%.0f",NSStringFromClass(b.class),target.origin.x,target.origin.y,target.size.width,target.size.height,extra]);
     self.adjusting=NO;
 }
 @end

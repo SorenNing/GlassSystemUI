@@ -143,6 +143,37 @@ static void afterBoolGS(Class c,SEL sel,void (^action)(id)){
     IMP next=imp_implementationWithBlock(^(id view,BOOL value){((void(*)(id,SEL,BOOL))orig)(view,sel,value);action(view);});
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
+static void hookTintLockGS(Class c){
+    SEL sel=@selector(setTintColor:);
+    if(!claimHookGS(c,sel,3))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(UIView *selfV,UIColor *color){
+        UIColor *out=gsIsNavButtonScopeGS(selfV)?UIColor.labelColor:color;
+        ((void(*)(id,SEL,UIColor *))orig)(selfV,sel,out);
+    });
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
+static void hookButtonTitleColorLockGS(Class c){
+    SEL sel=@selector(setTitleColor:forState:);
+    if(!claimHookGS(c,sel,4))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(UIButton *selfB,UIColor *color,UIControlState state){
+        UIColor *out=gsIsNavButtonScopeGS(selfB)?UIColor.labelColor:color;
+        ((void(*)(id,SEL,UIColor *,UIControlState))orig)(selfB,sel,out,state);
+    });
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
+static void hookLabelColorLockGS(void){
+    Class c=UILabel.class;
+    SEL sel=@selector(setTextColor:);
+    if(!claimHookGS(c,sel,3))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(UILabel *selfL,UIColor *color){
+        UIColor *out=gsIsNavButtonScopeGS(selfL)?UIColor.labelColor:color;
+        ((void(*)(id,SEL,UIColor *))orig)(selfL,sel,out);
+    });
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
 static void hookPresentGS(void){
     SEL sel=@selector(presentViewController:animated:completion:);
     if(!claimHookGS(UIViewController.class,sel,5))return;
@@ -219,17 +250,23 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.7 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.8 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         afterLayoutGS(UISearchTextField.class,@selector(layoutSubviews),^(id f){GSField(f);});
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});
         if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return;}
+        hookTintLockGS(UINavigationBar.class);
+        hookTintLockGS(NSClassFromString(@"_UIButtonBarButton"));
+        hookTintLockGS(NSClassFromString(@"_UIModernBarButton"));
+        hookButtonTitleColorLockGS(NSClassFromString(@"_UIModernBarButton"));
+        hookLabelColorLockGS();
         afterLayoutGS(UINavigationBar.class,@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(UINavigationBar.class,@selector(layoutSubviews),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(layoutSubviews),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIButtonBarButton"),@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIButtonBarButton"),@selector(layoutSubviews),^(id v){navGS(v);});
+        afterLayoutGS(NSClassFromString(@"_UIButtonBarButton"),@selector(tintColorDidChange),^(id v){navGS(v);});
         if([bundle isEqual:@"com.apple.mobileslideshow"])installPhotoNavGS();
         afterLayoutGS(UISearchBar.class,@selector(didMoveToWindow),^(id v){registerBarGS(v);});
         afterLayoutGS(UISearchBar.class,@selector(layoutSubviews),^(id v){registerBarGS(v);});
