@@ -16,10 +16,10 @@ public final class GSGlassPlatterView: UIView {
         shadowLayer.opacity = Float(shadow / 100)
         CATransaction.commit()
     }
-    private var animator: UIViewPropertyAnimator?
     private var fillStyle: UIUserInterfaceStyle?
+    private var fillTransparency: CGFloat = -1
     var transparency: CGFloat = 25 {
-        didSet { if transparency != oldValue { fillStyle = nil; setNeedsLayout() } }
+        didSet { if transparency != oldValue { fillTransparency = -1; setNeedsLayout() } }
     }
     private let shadowLayer = CALayer()
     private let edgeShadeLayer = CALayer()
@@ -85,7 +85,7 @@ public final class GSGlassPlatterView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        guard window != nil, bounds.width > 2, bounds.height > 2 else { return }
+        guard bounds.width > 2, bounds.height > 2 else { return }
         updateFill()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -117,40 +117,33 @@ public final class GSGlassPlatterView: UIView {
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
-        fillStyle = nil
-        if window == nil {
-            animator?.stopAnimation(true)
-            animator = nil
-            platter.effect = nil
-            edgeKey = nil; shadowKey = nil
-            edgeGlowLayer.contents = nil; edgeShadeLayer.contents = nil
-            shadowLayer.contents = nil; shadowLayer.mask = nil
-        } else { setNeedsLayout() }
+        if window != nil {
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
     }
 
-    // Like LiquidAlert, scrub just the live effect. Never fade the text or rim.
+    // Apply live UIBlurEffect directly with platter.alpha (no paused UIViewPropertyAnimator)
+    // so there is zero first-frame flash, zero animator invalidation on scroll/dark mode,
+    // and rims/shadows/text remain at full opacity.
     private func updateFill() {
         let style = traitCollection.userInterfaceStyle
-        let needsAnimator = transparency > 0 && transparency < 100
-        let animatorAlive = !needsAnimator || (animator != nil && animator?.state == .active)
-        guard window != nil, (style != fillStyle || !animatorAlive) else { return }
+        let clamped = min(max(transparency, 0), 100)
+        guard style != fillStyle || clamped != fillTransparency else { return }
         fillStyle = style
+        fillTransparency = clamped
         UIView.performWithoutAnimation {
-            animator?.stopAnimation(true)
-            animator = nil
-            let material: UIBlurEffect.Style = style == .dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
-            platter.effect = nil
-            guard transparency < 100 else { return }
-            let effect = UIBlurEffect(style: material)
-            guard transparency > 0 else { platter.effect = effect; return }
-            let a = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak target = self.platter] in
-                target?.effect = effect
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if clamped >= 100 {
+                platter.effect = nil
+                platter.alpha = 0
+            } else {
+                let material: UIBlurEffect.Style = style == .dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
+                platter.effect = UIBlurEffect(style: material)
+                platter.alpha = 1 - clamped / 100
             }
-            a.scrubsLinearly = true
-            a.startAnimation()
-            a.pauseAnimation()
-            a.fractionComplete = 1 - transparency / 100
-            animator = a
+            CATransaction.commit()
         }
     }
 

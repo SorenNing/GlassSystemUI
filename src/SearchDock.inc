@@ -229,6 +229,7 @@ static BOOL dockRejectedGS(__unused UISearchBar *bar){
     BOOL active=[self isSearchActive];
     if(active){
         [self restoreNativeBarVisibility];
+        [self releaseInset];
         [UIView performWithoutAnimation:^{
             if(self.alpha>0.01)self.alpha=0.0;
             if(self.userInteractionEnabled)self.userInteractionEnabled=NO;

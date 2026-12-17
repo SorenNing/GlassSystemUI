@@ -12,8 +12,19 @@ static void gsSearchReleaseViewGS(UIView *v,CGFloat originalAlpha){
     if(!v)return;
     objc_setAssociatedObject(v,&gsSearchSuppressedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BOOL prev=gSearchRestoringAlpha;gSearchRestoringAlpha=YES;
-    if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=originalAlpha;}];
+    if(v.alpha<0.01)[UIView performWithoutAnimation:^{v.alpha=originalAlpha;v.layer.opacity=(float)originalAlpha;}];
     gSearchRestoringAlpha=prev;
+}
+static BOOL gsSearchExpectsDarkGlassGS(UITextField *field){
+    if([bundle.lowercaseString containsString:@"spotlight"])return YES;
+    UIColor *c=field.textColor ?: field.leftView.tintColor ?: field.tintColor;
+    if(!c)return NO;
+    UIColor *resolved=[c resolvedColorWithTraitCollection:field.traitCollection];
+    CGFloat r=0,g=0,b=0,a=0;
+    if([resolved getRed:&r green:&g blue:&b alpha:&a] && a>0.2)return (0.299*r+0.587*g+0.114*b)>0.65;
+    CGFloat w=0;
+    if([resolved getWhite:&w alpha:&a] && a>0.2)return w>0.65;
+    return NO;
 }
 // GS_SEARCH_GEOMETRY_BEGIN
 static BOOL gsSearchFiniteGS(CGRect r){
@@ -185,9 +196,14 @@ static UITextField *gsLibraryField(UIView *v,NSInteger depth,NSInteger *budget){
 }
 static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *context,BOOL library){
     GSUNativeSearchState *state=objc_getAssociatedObject(field,&fieldKey);
-    if(state && (state.parent!=field.superview || state.window!=field.window || state.context!=context)){
-        [state restore];state=nil;objc_setAssociatedObject(field,&fieldKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(state){
+        // Never tear down and release native gray backgrounds on window/parent transitions;
+        // update references in-place so the next pull-down never flashes the native fill.
+        state.parent=field.superview;
+        state.window=field.window;
+        state.context=context;
     }
+    BOOL spotlight=[bundle.lowercaseString containsString:@"spotlight"] || [bundle isEqual:@"com.apple.springboard"];
     NSHashTable<UIView *> *matches=[NSHashTable weakObjectsHashTable];
     NSMutableArray<NSString *> *seen=GSDiagOn()?[NSMutableArray array]:nil;
     NSInteger budget=128;
@@ -198,6 +214,15 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
             if(sibBudget<=0)break;
             if(sib==field || [field isDescendantOfView:sib] || gsIsPlatterViewGS(sib))continue;
             gsCollectSearchBgsGS(sib,field,NO,3,&sibBudget,matches,seen);
+        }
+        if(spotlight && field.superview.superview){
+            NSInteger gpBudget=32;
+            UIView *gp=field.superview.superview;
+            for(UIView *uncle in gp.subviews){
+                if(gpBudget<=0)break;
+                if(uncle==field.superview || [field isDescendantOfView:uncle] || gsIsPlatterViewGS(uncle))continue;
+                gsCollectSearchBgsGS(uncle,field,NO,2,&gpBudget,matches,seen);
+            }
         }
     }
     if(!library && context)gsCollectOuterSearchBarBgsGS(context,field,matches);
@@ -224,7 +249,10 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         GSUSearchBgRecord *r=[state.suppressed objectForKey:v];
         if(!r){r=[GSUSearchBgRecord new];r.originalAlpha=v.alpha>0.01?v.alpha:1.0;[state.suppressed setObject:r forKey:v];}
         objc_setAssociatedObject(v,&gsSearchSuppressedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if(v.alpha>0.01)[UIView performWithoutAnimation:^{v.alpha=0.0;}];
+        if(v.class!=UIView.class && ![v isKindOfClass:UIControl.class] && ![v isKindOfClass:UILabel.class]){
+            hookSearchAlphaLockGS(v.class);
+        }
+        if(v.alpha>0.01 || v.layer.opacity>0.01f)[UIView performWithoutAnimation:^{v.alpha=0.0;v.layer.opacity=0.0f;}];
     }
     if(!library && field.clipsToBounds){
         if(!state.changedClips){state.savedClips=field.clipsToBounds;state.changedClips=YES;}
@@ -239,7 +267,14 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         field.background=nil;
     }
     CGFloat radius=MIN(field.bounds.size.height*0.5,24.0);
-    GSPlatterApply(field,field.bounds,radius,25.0,85.0,68.0,55.0);
+    UIView *glass=GSPlatterApply(field,field.bounds,radius,25.0,85.0,68.0,55.0);
+    if(glass && (spotlight || library || gsSearchExpectsDarkGlassGS(field))){
+        if(glass.overrideUserInterfaceStyle!=UIUserInterfaceStyleDark){
+            glass.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+            [glass setNeedsLayout];
+            [glass layoutIfNeeded];
+        }
+    }
     state.lastBounds=field.bounds;
     if(GSDiagOn()){
         GSLog(library?@"search-lib":@"search",@"platter-applied",

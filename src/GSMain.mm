@@ -101,7 +101,8 @@ static UIView *GSPlatterApply(UIView *host,CGRect frame,CGFloat radius,double tr
         }
         if(!CGRectEqualToRect(glass.frame,frame))glass.frame=frame;
         GSConfigurePlatter((__bridge void *)glass,radius,transparency,glow,shade,shadow);
-        if(host.window){[glass setNeedsLayout];[glass layoutIfNeeded];}
+        [glass setNeedsLayout];
+        [glass layoutIfNeeded];
     }];
     return glass;
 }
@@ -117,6 +118,7 @@ static BOOL gsIsPlatterViewGS(UIView *v){
     if(!v)return NO;
     return [NSStringFromClass(v.class) containsString:@"GSGlassPlatterView"];
 }
+static void hookSearchAlphaLockGS(Class c);
 #include "Navigation.inc"
 #include "Search.inc"
 #include "Share.inc"
@@ -300,7 +302,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.11 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.12 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
