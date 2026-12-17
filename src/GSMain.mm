@@ -303,7 +303,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.13 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.14 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
@@ -320,6 +320,13 @@ static void installGS(void){
             afterLayoutGS(spField,@selector(layoutSubviews),^(id f){GSField(f);});
             afterLayoutGS(spField,@selector(didMoveToWindow),^(id f){GSField(f);});
             afterIdGS(spField,@selector(willMoveToWindow:),^(id f,id w){if(w)GSField(f);});
+        }
+        Class spBlur=NSClassFromString(@"SPUIHeaderBlurView");
+        if(spBlur){
+            hookSearchAlphaLockGS(spBlur);
+            afterLayoutGS(spBlur,@selector(didMoveToWindow),^(id v){gsSuppressSpotlightBlurViewGS(v);});
+            afterLayoutGS(spBlur,@selector(layoutSubviews),^(id v){gsSuppressSpotlightBlurViewGS(v);});
+            afterIdGS(spBlur,@selector(willMoveToSuperview:),^(id v,__unused id s){gsSuppressSpotlightBlurViewGS(v);});
         }
         if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return;}
         hookNavBgVevReplaceGS();

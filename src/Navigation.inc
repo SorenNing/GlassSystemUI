@@ -629,7 +629,7 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
     }
     CGFloat radius=MIN(frameInHost.size.width,frameInHost.size.height)*0.5;
     if(!entry.pill){
-        UIView *glass=(__bridge_transfer UIView *)GSCreatePlatter();
+        UIView *glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
         glass.userInteractionEnabled=NO;
         entry.pill=glass;
     }
@@ -769,6 +769,11 @@ static void renderPhotoNavGS(UIView *button){
     if(navRectGS(host.bounds) && host.bounds.size.width>=16 && host.bounds.size.height>=16){
         CGFloat r=MIN(host.bounds.size.width,host.bounds.size.height)*0.5;
         if(host.clipsToBounds)host.clipsToBounds=NO;
+        if(!objc_getAssociatedObject(host,&gsPlatterKey)){
+            UIView *glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
+            glass.userInteractionEnabled=NO;
+            objc_setAssociatedObject(host,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         GSPlatterApply(host,host.bounds,r,24.0,85.0,68.0,55.0);
         ensureNavButtonEntryGS(host,state,NO,NO);
     }

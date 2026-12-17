@@ -52,7 +52,7 @@ static BOOL gsSearchKindGS(id object,NSString *name){
     Class cls=NSClassFromString(name);return cls && [object isKindOfClass:cls];
 }
 static BOOL gsSearchNamedBackgroundGS(UIView *v){
-    for(NSString *name in @[@"_UISearchBarSearchFieldBackgroundView",@"_UITextFieldRoundedRectBackgroundViewNeue",@"_UITextFieldRoundedRectBackgroundView",@"UISearchBarBackground",@"_UISearchBarBackground",@"TLKProminenceView",@"SPUITextFieldBackgroundView"])
+    for(NSString *name in @[@"_UISearchBarSearchFieldBackgroundView",@"_UITextFieldRoundedRectBackgroundViewNeue",@"_UITextFieldRoundedRectBackgroundView",@"UISearchBarBackground",@"_UISearchBarBackground",@"TLKProminenceView",@"SPUITextFieldBackgroundView",@"SPUIHeaderBlurView"])
         if(gsSearchKindGS(v,name))return YES;
     return NO;
 }
@@ -288,6 +288,7 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         if(v.class!=UIView.class && ![v isKindOfClass:UIControl.class] && ![v isKindOfClass:UILabel.class]){
             hookSearchAlphaLockGS(v.class);
         }
+        [v.layer removeAnimationForKey:@"opacity"];
         if(v.alpha>0.01 || v.layer.opacity>0.01f)[UIView performWithoutAnimation:^{v.alpha=0.0;v.layer.opacity=0.0f;}];
     }
     if(!library && field.clipsToBounds){
@@ -303,6 +304,13 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         field.background=nil;
     }
     CGFloat radius=MIN(field.bounds.size.height*0.5,24.0);
+    if(gsSearchIsSpotlightContextGS(field) || library || gsSearchExpectsDarkGlassGS(field)){
+        if(!objc_getAssociatedObject(field,&gsPlatterKey)){
+            UIView *glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
+            glass.userInteractionEnabled=NO;
+            objc_setAssociatedObject(field,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     UIView *glass=GSPlatterApply(field,field.bounds,radius,25.0,85.0,68.0,55.0);
     if(glass && (gsSearchIsSpotlightContextGS(field) || library || gsSearchExpectsDarkGlassGS(field))){
         if(glass.overrideUserInterfaceStyle!=UIUserInterfaceStyleDark){
@@ -333,6 +341,23 @@ static void libraryGS(UIView *bar,UITextField *field){
     if(field.hidden || field.alpha<.02 || !gsSearchFiniteGS(field.bounds) || field.bounds.size.width<130 || field.bounds.size.height<24 || field.bounds.size.height>84)return;
     gsTrackSearchFieldGS(field);GSUNativeSearchState *state=gsApplySearchFieldGS(field,bar,YES);
     objc_setAssociatedObject(bar,&gsLibraryKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void gsSuppressSpotlightBlurViewGS(UIView *blurView){
+    if(!blurView || !GSOn(@"Search") || !GSOn(@"Spotlight"))return;
+    UIView *parent=blurView.superview;
+    if(!parent)return;
+    for(UIView *sib in parent.subviews){
+        if([sib isKindOfClass:UITextField.class]){
+            GSField((UITextField *)sib);
+            return;
+        }
+        for(UIView *sub in sib.subviews){
+            if([sub isKindOfClass:UITextField.class]){
+                GSField((UITextField *)sub);
+                return;
+            }
+        }
+    }
 }
 static void GSField(UITextField *field){
     if(![field isKindOfClass:UITextField.class])return;
