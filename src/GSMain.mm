@@ -337,6 +337,37 @@ static void hookSafariCapsuleTouchGS(Class capCls){
             class_replaceMethod(capCls,recSel,next,method_getTypeEncoding(m));
         }
     }
+    SEL frmNames[2]={@selector(selectedCapsuleFrame),@selector(_selectedCapsuleFrame)};
+    NSString *frmKeys[2]={@"selectedCapsuleFrame",@"_selectedCapsuleFrame"};
+    for(int i=0;i<2;i++){
+        if(![keys containsObject:frmKeys[i]]){
+            Method m=class_getInstanceMethod(capCls,frmNames[i]);
+            if(m && method_getNumberOfArguments(m)==2){
+                [keys addObject:frmKeys[i]];
+                IMP orig=method_getImplementation(m);
+                SEL s=frmNames[i];
+                IMP next=imp_implementationWithBlock(^CGRect(UIView *selfV){
+                    CGRect r=((CGRect(*)(id,SEL))orig)(selfV,s);
+                    return gsSafariSelectedCapsuleFrameGS(selfV,r);
+                });
+                class_replaceMethod(capCls,s,next,method_getTypeEncoding(m));
+            }
+        }
+    }
+    SEL capHitSel=@selector(hitTest:forCapsuleFrameWithEvent:);
+    if(![keys containsObject:@"hitTest:forCapsuleFrameWithEvent:"]){
+        Method m=class_getInstanceMethod(capCls,capHitSel);
+        if(m && method_getNumberOfArguments(m)==4){
+            [keys addObject:@"hitTest:forCapsuleFrameWithEvent:"];
+            IMP orig=method_getImplementation(m);
+            IMP next=imp_implementationWithBlock(^UIView *(UIView *selfV,CGPoint pt,UIEvent *ev){
+                UIView *hit=gsSafariHitTestCapsuleFrameGS(selfV,pt);
+                if(hit)return hit;
+                return ((UIView *(*)(id,SEL,CGPoint,UIEvent *))orig)(selfV,capHitSel,pt,ev);
+            });
+            class_replaceMethod(capCls,capHitSel,next,method_getTypeEncoding(m));
+        }
+    }
 }
 static void installSafariGS(void){
     static BOOL capReady=NO,tabTbReady=NO;static id listener;
@@ -377,7 +408,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.27 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.28 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));

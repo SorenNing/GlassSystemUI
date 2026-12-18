@@ -8,9 +8,38 @@
 // 3. In TabOverviewToolbar:
 //    - Hide _background & _toolbarSeparator, force adaptive UIColor.labelColor, and apply GlassPlatter pills to visible BarButtons.
 
-static char safariStateKey,safariBreakerKey;
+static char safariStateKey,safariBreakerKey,safariAlphaLockKey;
 static void gsSafariCapsuleLayoutGS(UIView *cv);
 static void gsSafariTabOverviewToolbarGS(UIView *tb);
+
+static BOOL gsSafariIsAlphaLockedGS(UIView *v){
+    return v && [objc_getAssociatedObject(v,&safariAlphaLockKey) boolValue];
+}
+static void gsSafariLockAlphaGS(UIView *v,BOOL lock){
+    if(!v)return;
+    objc_setAssociatedObject(v,&safariAlphaLockKey,lock?@YES:nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(lock){
+        Class cls=[v class];
+        NSMutableSet *keys=objc_getAssociatedObject(cls,&gsHooksKey);
+        if(!keys){keys=[NSMutableSet set];objc_setAssociatedObject(cls,&gsHooksKey,keys,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+        if(![keys containsObject:@"safariSetAlpha:"]){
+            SEL sel=@selector(setAlpha:);
+            Method m=class_getInstanceMethod(cls,sel);
+            if(m){
+                [keys addObject:@"safariSetAlpha:"];
+                IMP orig=method_getImplementation(m);
+                IMP next=imp_implementationWithBlock(^(UIView *selfV,CGFloat alpha){
+                    CGFloat out=gsSafariIsAlphaLockedGS(selfV)?0.0:alpha;
+                    ((void(*)(id,SEL,CGFloat))orig)(selfV,sel,out);
+                });
+                class_replaceMethod(cls,sel,next,method_getTypeEncoding(m));
+            }
+        }
+        if(v.alpha>0.01)v.alpha=0.0;
+    }else{
+        if(v.alpha<0.99)v.alpha=1.0;
+    }
+}
 
 static id gsSafariIvarGS(id obj,const char *name){
     if(!obj || !name)return nil;
@@ -95,6 +124,22 @@ static UIView *gsSafariHitTestGS(UIView *cv,CGPoint point,UIEvent *event){
         UIView *capHit=[cap hitTest:cp withEvent:event];
         if(capHit)return capHit;
     }
+    return nil;
+}
+static CGRect gsSafariSelectedCapsuleFrameGS(UIView *cv,CGRect origFrame){
+    if(!cv || !GSOn(@"Navigation"))return origFrame;
+    GSSafariCapsuleState *state=objc_getAssociatedObject(cv,&safariStateKey);
+    if(!state || !state.barHost || !state.barHost.window || state.barHost.hidden || state.barHost.alpha<=0.1)return origFrame;
+    UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
+    if(cap && cap.window && !cap.hidden && cap.alpha>0.1 && navRectGS(cap.frame))return cap.frame;
+    return origFrame;
+}
+static UIView *gsSafariHitTestCapsuleFrameGS(UIView *cv,CGPoint point){
+    if(!cv || !GSOn(@"Navigation"))return nil;
+    GSSafariCapsuleState *state=objc_getAssociatedObject(cv,&safariStateKey);
+    if(!state || !state.barHost || !state.barHost.window || state.barHost.hidden || state.barHost.alpha<=0.1)return nil;
+    UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
+    if(cap && cap.window && !cap.hidden && cap.alpha>0.1 && CGRectContainsPoint(cap.frame,point))return cap;
     return nil;
 }
 static BOOL gsSafariShouldIgnoreTouchGS(UIView *cv,UITouch *touch){
@@ -195,8 +240,8 @@ static void gsSafariUpdateCircleButtonGS(UIButton *btn,BOOL visible,BOOL enabled
         btn.userInteractionEnabled=visible;
         btn.alpha=visible?1.0:0.0;
         btn.enabled=enabled;
-        btn.tintColor=enabled?UIColor.labelColor:[UIColor.labelColor colorWithAlphaComponent:0.35];
-        if(btn.imageView)btn.imageView.alpha=enabled?1.0:0.35;
+        btn.tintColor=enabled?UIColor.labelColor:[UIColor.labelColor colorWithAlphaComponent:0.5];
+        if(btn.imageView)btn.imageView.alpha=1.0;
         if(visible && navRectGS(frame)){
             if(!CGRectEqualToRect(btn.frame,frame))btn.frame=frame;
             CGFloat r=MIN(btn.bounds.size.width,btn.bounds.size.height)*0.5;
@@ -214,20 +259,24 @@ static void gsSafariStyleCapsuleViewGS(UIView *capsuleView,BOOL active){
     UIView *contentCont=[capsuleView respondsToSelector:@selector(contentContainer)]?((UIView *(*)(id,SEL))objc_msgSend)(capsuleView,@selector(contentContainer)):nil;
     [UIView performWithoutAnimation:^{
         if(active){
-            if(bgView && bgView.alpha>0.01)bgView.alpha=0.0;
-            if(shView && shView.alpha>0.01)shView.alpha=0.0;
+            gsSafariLockAlphaGS(bgView,YES);
+            gsSafariLockAlphaGS(shView,YES);
             if(navRectGS(capsuleView.bounds) && capsuleView.bounds.size.width>=40 && capsuleView.bounds.size.height>=24){
                 CGFloat r=MIN(22.0,capsuleView.bounds.size.height*0.5);
                 if([capsuleView respondsToSelector:@selector(setBackgroundCornerRadius:)]){
                     ((void(*)(id,SEL,double))objc_msgSend)(capsuleView,@selector(setBackgroundCornerRadius:),r);
                 }
+                capsuleView.layer.cornerRadius=r;
+                capsuleView.layer.cornerCurve=kCACornerCurveContinuous;
+                capsuleView.layer.shadowOpacity=0.0;
                 capsuleView.clipsToBounds=NO;
                 GSPlatterApply(capsuleView,capsuleView.bounds,r,24.0,85.0,68.0,55.0);
                 if(contentCont && contentCont.superview==capsuleView)[capsuleView bringSubviewToFront:contentCont];
             }
         }else{
-            if(bgView && bgView.alpha<0.99)bgView.alpha=1.0;
-            if(shView && shView.alpha<0.99)shView.alpha=1.0;
+            gsSafariLockAlphaGS(bgView,NO);
+            gsSafariLockAlphaGS(shView,NO);
+            capsuleView.layer.cornerRadius=0.0;
             GSPlatterRemove(capsuleView);
         }
     }];
@@ -237,8 +286,8 @@ static void gsSafariRestoreCapsuleGS(UIView *cv,GSSafariCapsuleState *state){
     UIView *sep=gsSafariIvarGS(cv,"_bottomSeparator");
     UIView *tb=[cv respondsToSelector:@selector(toolbar)]?((UIView *(*)(id,SEL))objc_msgSend)(cv,@selector(toolbar)):nil;
     [UIView performWithoutAnimation:^{
-        if(backdrop && backdrop.alpha<0.99)backdrop.alpha=1.0;
-        if(sep && sep.alpha<0.99)sep.alpha=1.0;
+        gsSafariLockAlphaGS(backdrop,NO);
+        gsSafariLockAlphaGS(sep,NO);
         if(tb){tb.alpha=1.0;tb.userInteractionEnabled=YES;}
         if(state.barHost)state.barHost.alpha=0.0;
     }];
@@ -316,8 +365,8 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
 
     // Always remove native white bottom backdrop when in portrait bottom Safari bar or TabOverview.
     [UIView performWithoutAnimation:^{
-        if(backdrop && backdrop.alpha>0.01)backdrop.alpha=0.0;
-        if(sep && sep.alpha>0.01)sep.alpha=0.0;
+        gsSafariLockAlphaGS(backdrop,YES);
+        gsSafariLockAlphaGS(sep,YES);
     }];
 
     if(!threePiece){
@@ -433,8 +482,8 @@ static void gsSafariTabOverviewToolbarGS(UIView *tb){
     UIView *container=gsSafariIvarGS(tb,"_contentContainer");
     if(!GSOn(@"Navigation")){
         [UIView performWithoutAnimation:^{
-            if(bg && bg.alpha<0.99)bg.alpha=1.0;
-            if(sep && sep.alpha<0.99)sep.alpha=1.0;
+            gsSafariLockAlphaGS(bg,NO);
+            gsSafariLockAlphaGS(sep,NO);
         }];
         restoreNavGS(tb);
         return;
@@ -445,8 +494,8 @@ static void gsSafariTabOverviewToolbarGS(UIView *tb){
     GSUNavState *state=ensureNavStateGS(tb);
     if(!tb.tintColor || ![tb.tintColor isEqual:UIColor.labelColor])tb.tintColor=UIColor.labelColor;
     [UIView performWithoutAnimation:^{
-        if(bg && bg.alpha>0.01)bg.alpha=0.0;
-        if(sep && sep.alpha>0.01)sep.alpha=0.0;
+        gsSafariLockAlphaGS(bg,YES);
+        gsSafariLockAlphaGS(sep,YES);
     }];
     gsNavApplyLabelColorGS(tb,6);
     GSUNavPillsHost *pillsHost=state.pillsHost;
