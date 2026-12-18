@@ -185,7 +185,7 @@ static void hookButtonTitleColorLockGS(Class c){
     if(!claimHookGS(c,sel,4))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(UIButton *selfB,UIColor *color,UIControlState state){
-        UIColor *out=gsIsNavButtonScopeGS(selfB)?UIColor.labelColor:color;
+        UIColor *out=(state!=UIControlStateDisabled && gsIsNavButtonScopeGS(selfB))?UIColor.labelColor:color;
         ((void(*)(id,SEL,UIColor *,UIControlState))orig)(selfB,sel,out,state);
     });
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
@@ -322,7 +322,7 @@ static void installGS(void){
             navSettingsChangedGS();
             gsSearchSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.21 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.22 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
@@ -338,8 +338,11 @@ static void installGS(void){
         if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return;}
         hookNavBgVevReplaceGS();
         hookTintLockGS(UINavigationBar.class);
+        hookTintLockGS(UIToolbar.class);
+        hookTintLockGS(UIButton.class);
         hookTintLockGS(NSClassFromString(@"_UIButtonBarButton"));
         hookTintLockGS(NSClassFromString(@"_UIModernBarButton"));
+        hookButtonTitleColorLockGS(UIButton.class);
         hookButtonTitleColorLockGS(NSClassFromString(@"_UIModernBarButton"));
         hookLabelColorLockGS();
         afterLayoutGS(UINavigationBar.class,@selector(didMoveToWindow),^(id v){navGS(v);});
@@ -360,6 +363,8 @@ static void installGS(void){
         afterBoolGS(NSClassFromString(@"_UIButtonBarButton"),@selector(setHidden:),^(id v){navButtonStateChangedGS(v);});
         afterFloatGS(NSClassFromString(@"_UIButtonBarButton"),@selector(setAlpha:),^(id v){navButtonStateChangedGS(v);});
         afterBoolGS(NSClassFromString(@"_UIButtonBarButton"),@selector(setEnabled:),^(id v){navButtonStateChangedGS(v);});
+        afterLayoutGS(NSClassFromString(@"_UIModernBarButton"),@selector(layoutSubviews),^(id v){navGS(v);});
+        afterLayoutGS(NSClassFromString(@"_UIButtonBarStackView"),@selector(layoutSubviews),^(id v){navGS(v);});
         afterLayoutGS(UIToolbar.class,@selector(didMoveToWindow),^(id v){toolbarGS(v);scheduleDockForViewGS(v);});
         afterLayoutGS(UIToolbar.class,@selector(layoutSubviews),^(id v){toolbarGS(v);scheduleDockForViewGS(v);});
         afterBoolGS(UIToolbar.class,@selector(setHidden:),^(id v){toolbarGS(v);scheduleDockForViewGS(v);});

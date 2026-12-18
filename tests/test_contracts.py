@@ -45,6 +45,8 @@ for marker in [
     'gsDockCollectToolbarsGS',
     'toolbarGS',
     'ensureToolbarPillsHostGS',
+    'gsToolbarHasControlDescendantGS',
+    'toolbarSettleQueued',
     'dispatch_once',
     'UIAccessibilityIsReduceTransparencyEnabled',
 ]:

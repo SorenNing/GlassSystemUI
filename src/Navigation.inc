@@ -65,6 +65,7 @@ static void syncNavTransitionFrameGS(GSUNavState *state);
 @property(nonatomic,strong) CADisplayLink *displayLink;
 @property(nonatomic) CFTimeInterval linkDeadline;
 @property(nonatomic) NSInteger calmFrames;
+@property(nonatomic) BOOL toolbarSettleQueued;
 - (void)stopDisplayLink;
 @end
 
@@ -150,16 +151,30 @@ static BOOL navBarInTransitionGS(UINavigationBar *bar){
 static BOOL gsIsNavButtonScopeGS(UIView *v){
     if(!v || gNavRestoringColor || !GSOn(@"Navigation") || gsIsPlatterViewGS(v))return NO;
     BOOL inBtn=NO;
+    BOOL disabledCtrl=NO;
     UIView *cur=v;
-    for(NSInteger i=0;i<8 && cur;i++,cur=cur.superview){
+    for(NSInteger i=0;i<10 && cur;i++,cur=cur.superview){
         if([cur isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")])return NO;
-        if([cur isKindOfClass:UISearchBar.class] || [cur isKindOfClass:UISegmentedControl.class])return NO;
+        if([cur isKindOfClass:UISearchBar.class] || [cur isKindOfClass:UISegmentedControl.class] ||
+           [cur isKindOfClass:UISlider.class] || [cur isKindOfClass:UISwitch.class])return NO;
+        if([cur isKindOfClass:UIControl.class] && !((UIControl *)cur).enabled)disabledCtrl=YES;
         if([cur isKindOfClass:NSClassFromString(@"_UIButtonBarButton")] ||
            [cur isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")] ||
-           [cur isKindOfClass:NSClassFromString(@"_UIModernBarButton")]){
+           [cur isKindOfClass:NSClassFromString(@"_UIModernBarButton")] ||
+           [cur isKindOfClass:UIControl.class]){
             inBtn=YES;
         }
         if([cur isKindOfClass:UINavigationBar.class]){
+            if(disabledCtrl && [v isKindOfClass:UILabel.class])return NO;
+            return inBtn || (cur==v);
+        }
+        if([cur isKindOfClass:UIToolbar.class]){
+            UIToolbar *tb=(UIToolbar *)cur;
+            if(tb.window){
+                NSString *winCls=NSStringFromClass(tb.window.class);
+                if([winCls containsString:@"Keyboard"] || [winCls containsString:@"TextEffects"])return NO;
+            }
+            if(disabledCtrl && [v isKindOfClass:UILabel.class])return NO;
             return inBtn || (cur==v);
         }
     }
@@ -225,7 +240,7 @@ static void restoreNavGS(UIView *owner){
             }
         }
     }
-    if([owner isKindOfClass:UINavigationBar.class])gsNavRestoreLabelColorGS(owner,1);
+    if([owner isKindOfClass:UINavigationBar.class] || [owner isKindOfClass:UIToolbar.class])gsNavRestoreLabelColorGS(owner,1);
     objc_setAssociatedObject(owner,&navStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static GSUNavState *ensureNavStateGS(UIView *owner){
@@ -445,10 +460,11 @@ static void suppressNavVevGS(UIView *root,UIView *owner,GSUNavState *state,NSInt
     }
     for(UIView *c in root.subviews)suppressNavVevGS(c,owner,state,depth-1);
 }
-// Plan 1: Adaptive black/white (labelColor) for navigation bar buttons (text + icons).
+// Plan 1: Adaptive black/white (labelColor) for navigation & toolbar buttons (text + icons).
 static void gsNavApplyLabelColorGS(UIView *v,NSInteger depth){
     if(!v || depth<=0 || gsIsPlatterViewGS(v) || [v isKindOfClass:GSUNavPillsHost.class])return;
     UIColor *fg=UIColor.labelColor;
+    BOOL isDisabledCtrl=([v isKindOfClass:UIControl.class] && !((UIControl *)v).enabled);
     if(!v.tintColor || ![v.tintColor isEqual:fg])v.tintColor=fg;
     if([v isKindOfClass:UIButton.class]){
         UIButton *b=(UIButton *)v;
@@ -456,12 +472,15 @@ static void gsNavApplyLabelColorGS(UIView *v,NSInteger depth){
         if(![[b titleColorForState:UIControlStateHighlighted] isEqual:fg])[b setTitleColor:fg forState:UIControlStateHighlighted];
         if(![[b titleColorForState:UIControlStateSelected] isEqual:fg])[b setTitleColor:fg forState:UIControlStateSelected];
     }else if([v isKindOfClass:UILabel.class]){
-        UILabel *l=(UILabel *)v;
-        if(!l.textColor || ![l.textColor isEqual:fg])l.textColor=fg;
+        if(!isDisabledCtrl){
+            UILabel *l=(UILabel *)v;
+            if(!l.textColor || ![l.textColor isEqual:fg])l.textColor=fg;
+        }
     }else if([v isKindOfClass:UIImageView.class]){
         UIImageView *iv=(UIImageView *)v;
         if(!iv.tintColor || ![iv.tintColor isEqual:fg])iv.tintColor=fg;
     }
+    if(isDisabledCtrl)return;
     for(UIView *c in v.subviews)gsNavApplyLabelColorGS(c,depth-1);
 }
 static CGFloat gsNavChainOpacityGS(UIView *leaf,UIView *stopAt,BOOL usePresentation){
@@ -909,12 +928,21 @@ static BOOL gsIsInteractiveToolbarButtonGS(UIView *btn){
     }
     return NO;
 }
+static BOOL gsToolbarHasControlDescendantGS(UIView *v,NSInteger depth){
+    if(!v || depth<=0 || v.hidden || gsIsPlatterViewGS(v))return NO;
+    for(UIView *c in v.subviews){
+        if([c isKindOfClass:UIControl.class] || [c isKindOfClass:NSClassFromString(@"_UIButtonBarButton")])return YES;
+        if(gsToolbarHasControlDescendantGS(c,depth-1))return YES;
+    }
+    return NO;
+}
 static void updateToolbarButtonPillGS(GSUNavButtonPlatter *entry,UIToolbar *tb,GSUNavPillsHost *pillsHost,GSUNavState *state){
     UIView *btn=entry.button;
     if(!btn || !btn.window || ![btn isDescendantOfView:tb]){
         if(entry.pill){[entry.pill removeFromSuperview];entry.pill=nil;}
         return;
     }
+    gsNavApplyLabelColorGS(btn,6);
     CGFloat btnChainAlpha=gsNavChainOpacityGS(btn,tb,NO);
     if(btnChainAlpha<0.02 || !navRectGS(btn.bounds) || btn.bounds.size.width<8 || btn.bounds.size.height<8){
         if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
@@ -922,9 +950,9 @@ static void updateToolbarButtonPillGS(GSUNavButtonPlatter *entry,UIToolbar *tb,G
     }
     CGRect boxInHost=CGRectZero;BOOL hasLabel=NO,hasNativeBg=NO,anyAnim=NO;CGFloat maxContentAlpha=0.0;
     gsNavContentInHostGS(btn,tb,pillsHost,6,NO,&boxInHost,&hasLabel,&hasNativeBg,&maxContentAlpha,&anyAnim);
-    CGFloat effAlpha=MIN(btnChainAlpha,maxContentAlpha);
-    if(!gsToolbarButtonEnabledGS(btn,3))effAlpha*=0.45;
-    if(effAlpha<0.04 || CGRectIsEmpty(boxInHost)){
+    BOOL enabled=gsToolbarButtonEnabledGS(btn,4);
+    CGFloat effAlpha=enabled?MIN(btnChainAlpha,maxContentAlpha):btnChainAlpha;
+    if(effAlpha<0.04 || maxContentAlpha<0.02 || CGRectIsEmpty(boxInHost)){
         if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
         return;
     }
@@ -932,11 +960,16 @@ static void updateToolbarButtonPillGS(GSUNavButtonPlatter *entry,UIToolbar *tb,G
     CGRect frameInHost=gsNavButtonPlatterRectGS(boxInHost,pillsHost.bounds,hasLabel);
     CGRect btnInHost=[btn convertRect:btn.bounds toView:pillsHost];
     if(navRectGS(btnInHost) && btnInHost.size.width>=28.0){
-        CGFloat maxW=MAX(36.0,btnInHost.size.width+6.0);
+        CGFloat pad=hasLabel?20.0:8.0;
+        CGFloat maxW=MAX(36.0,btnInHost.size.width+pad);
         if(frameInHost.size.width>maxW){
             CGFloat cx=CGRectGetMidX(frameInHost);
             frameInHost.size.width=maxW;
             frameInHost.origin.x=round(cx-maxW*0.5);
+            CGFloat minX=CGRectGetMinX(pillsHost.bounds)+6.0;
+            CGFloat maxX=CGRectGetMaxX(pillsHost.bounds)-6.0;
+            if(frameInHost.origin.x<minX)frameInHost.origin.x=minX;
+            if(CGRectGetMaxX(frameInHost)>maxX)frameInHost.origin.x=maxX-frameInHost.size.width;
         }
     }
     if(!navRectGS(frameInHost) || frameInHost.size.width<16 || frameInHost.size.height<16){
@@ -965,15 +998,34 @@ static void updateToolbarButtonPillGS(GSUNavButtonPlatter *entry,UIToolbar *tb,G
 }
 static void scanToolbarButtonsGS(UIView *view,UIToolbar *tb,GSUNavPillsHost *pillsHost,GSUNavState *state,NSInteger depth){
     if(!view || depth<=0 || view.hidden || gsIsPlatterViewGS(view) || [view isKindOfClass:GSUNavPillsHost.class])return;
-    if([view isKindOfClass:NSClassFromString(@"_UIBarBackground")] || [view isKindOfClass:UISearchBar.class] || [view isKindOfClass:UISegmentedControl.class])return;
-    if([view isKindOfClass:NSClassFromString(@"_UIButtonBarButton")] ||
-       ([view isKindOfClass:UIButton.class] && [view.superview isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")])){
+    if([view isKindOfClass:NSClassFromString(@"_UIBarBackground")] || [view isKindOfClass:UISearchBar.class] ||
+       [view isKindOfClass:UISegmentedControl.class] || [view isKindOfClass:UISlider.class] ||
+       [view isKindOfClass:UISwitch.class] || [view isKindOfClass:UITextField.class] ||
+       [view isKindOfClass:UIPageControl.class])return;
+    if([view isKindOfClass:NSClassFromString(@"_UIButtonBarButton")]){
         if(gsIsInteractiveToolbarButtonGS(view)){
-            GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,NO,YES);
+            GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
             GSPlatterRemove(view);
             updateToolbarButtonPillGS(entry,tb,pillsHost,state);
         }
         return;
+    }
+    if([view isKindOfClass:UIControl.class]){
+        if(gsIsInteractiveToolbarButtonGS(view)){
+            GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
+            GSPlatterRemove(view);
+            updateToolbarButtonPillGS(entry,tb,pillsHost,state);
+        }
+        return;
+    }
+    if([view.superview isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")] &&
+       ![view isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")]){
+        if(!gsToolbarHasControlDescendantGS(view,5) && view.userInteractionEnabled && gsToolbarButtonHasImageGS(view,5)){
+            GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
+            GSPlatterRemove(view);
+            updateToolbarButtonPillGS(entry,tb,pillsHost,state);
+            return;
+        }
     }
     for(UIView *child in view.subviews)scanToolbarButtonsGS(child,tb,pillsHost,state,depth-1);
 }
@@ -1001,6 +1053,8 @@ static void toolbarGS(UIView *view){
     NSHashTable<UIView *> *owners=navManagedGS();
     if(![owners containsObject:tb])[owners addObject:tb];
     GSUNavState *state=ensureNavStateGS(tb);
+    // Adaptive black/white tint for toolbar buttons to match navigation bar.
+    if(!tb.tintColor || ![tb.tintColor isEqual:UIColor.labelColor])tb.tintColor=UIColor.labelColor;
     // Plan A: floating independent glass buttons — hide full-width native toolbar background bar.
     for(UIView *sub in tb.subviews){
         if([sub isKindOfClass:NSClassFromString(@"_UIBarBackground")] && sub.alpha>0.01){
@@ -1011,8 +1065,28 @@ static void toolbarGS(UIView *view){
     if(!pillsHost)return;
     for(UIView *branch in tb.subviews){
         if([branch isKindOfClass:NSClassFromString(@"_UIToolbarContentView")]){
-            scanToolbarButtonsGS(branch,tb,pillsHost,state,6);
+            scanToolbarButtonsGS(branch,tb,pillsHost,state,7);
         }
     }
     pruneStaleToolbarPillsGS(tb,state);
+    if(!state.toolbarSettleQueued){
+        state.toolbarSettleQueued=YES;
+        __weak UIToolbar *weakTB=tb;
+        __weak GSUNavState *weakState=state;
+        dispatch_async(dispatch_get_main_queue(),^{
+            GSUNavState *st=weakState;
+            UIToolbar *t=weakTB;
+            if(st)st.toolbarSettleQueued=NO;
+            if(!t || !t.window || !GSOn(@"Navigation"))return;
+            if(!gsIsEligibleToolbarGS(t))return;
+            GSUNavPillsHost *ph=ensureToolbarPillsHostGS(t,st);
+            if(!ph)return;
+            for(UIView *br in t.subviews){
+                if([br isKindOfClass:NSClassFromString(@"_UIToolbarContentView")]){
+                    scanToolbarButtonsGS(br,t,ph,st,7);
+                }
+            }
+            pruneStaleToolbarPillsGS(t,st);
+        });
+    }
 }
