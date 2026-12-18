@@ -20,8 +20,9 @@ static void gsSafariLockAlphaGS(UIView *v,BOOL lock){
     objc_setAssociatedObject(v,&safariAlphaLockKey,lock?@YES:nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if(lock){
         Class cls=[v class];
-        NSMutableSet *keys=objc_getAssociatedObject(cls,&gsHooksKey);
-        if(!keys){keys=[NSMutableSet set];objc_setAssociatedObject(cls,&gsHooksKey,keys,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+        static char safariAlphaHooksKey;
+        NSMutableSet *keys=objc_getAssociatedObject(cls,&safariAlphaHooksKey);
+        if(!keys){keys=[NSMutableSet set];objc_setAssociatedObject(cls,&safariAlphaHooksKey,keys,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
         if(![keys containsObject:@"safariSetAlpha:"]){
             SEL sel=@selector(setAlpha:);
             Method m=class_getInstanceMethod(cls,sel);
