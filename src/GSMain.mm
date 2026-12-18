@@ -392,7 +392,7 @@ static void installSafariGS(void){
 }
 static BOOL gsIsHardExcludedBundleGS(NSString *bid){
     if(!bid.length)return YES;
-    if([@[@"com.tencent.xin",@"com.tencent.ning.xin",@"com.tencent.mqq",@"com.tencent.tim",@"com.unionpay.chsp"] containsObject:bid])return YES;
+    if([@[@"com.tencent.xin",@"com.tencent.ning.xin",@"com.tencent.mqq",@"com.tencent.tim",@"com.unionpay.chsp",@"com.ss.iphone.ugc.Aweme"] containsObject:bid])return YES;
     if([bid hasPrefix:@"com.unionpay."])return YES;
     return NO;
 }
@@ -408,7 +408,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.28 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.29 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));

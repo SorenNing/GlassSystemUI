@@ -684,13 +684,27 @@ static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state
 }
 static void scanNavButtonsGS(UIView *view,UINavigationBar *bar,GSUNavState *state,NSInteger depth){
     if(!view || depth<=0 || view.hidden || gsIsPlatterViewGS(view) || [view isKindOfClass:GSUNavPillsHost.class])return;
-    if([view isKindOfClass:NSClassFromString(@"_UIBarBackground")] || [view isKindOfClass:UISearchBar.class] || [view isKindOfClass:UISegmentedControl.class])return;
+    if([view isKindOfClass:NSClassFromString(@"_UIBarBackground")] || [view isKindOfClass:UISearchBar.class])return;
+    if([view isKindOfClass:UISegmentedControl.class]){
+        applyNavButtonGS(view,bar,state);
+        return;
+    }
     if([view isKindOfClass:NSClassFromString(@"_UIButtonBarButton")] ||
        [view isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")]){
         applyNavButtonGS(view,bar,state);
         return;
     }
     if([view isKindOfClass:UIButton.class] && [view.superview isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")]){
+        applyNavButtonGS(view,bar,state);
+        return;
+    }
+    if([view.superview isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")] &&
+       ![view isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")] &&
+       ![view isKindOfClass:NSClassFromString(@"_UINavigationBarLargeTitleView")] &&
+       ![view isKindOfClass:UIControl.class] &&
+       view.bounds.size.width>=24.0 && view.bounds.size.width<=240.0 &&
+       view.bounds.size.height>=16.0 && view.bounds.size.height<=52.0 &&
+       gsNavHasVisibleContentGS(view,4)){
         applyNavButtonGS(view,bar,state);
         return;
     }
@@ -1019,12 +1033,23 @@ static void scanToolbarButtonsGS(UIView *view,UIToolbar *tb,GSUNavPillsHost *pil
     }
     if([view.superview isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")] &&
        ![view isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")]){
-        if(!gsToolbarHasControlDescendantGS(view,5) && view.userInteractionEnabled && gsToolbarButtonHasImageGS(view,5)){
+        if(!gsToolbarHasControlDescendantGS(view,5) &&
+           ((view.userInteractionEnabled && gsToolbarButtonHasImageGS(view,5)) ||
+            (view.bounds.size.width>=28.0 && view.bounds.size.width<=240.0 && gsNavHasVisibleContentGS(view,4)))){
             GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
             GSPlatterRemove(view);
             updateToolbarButtonPillGS(entry,tb,pillsHost,state);
             return;
         }
+    }
+    if([view.superview isKindOfClass:NSClassFromString(@"_UIToolbarContentView")] &&
+       [view isKindOfClass:UILabel.class] &&
+       view.bounds.size.width>=28.0 && view.bounds.size.width<=240.0 &&
+       gsNavHasVisibleContentGS(view,2)){
+        GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
+        GSPlatterRemove(view);
+        updateToolbarButtonPillGS(entry,tb,pillsHost,state);
+        return;
     }
     for(UIView *child in view.subviews)scanToolbarButtonsGS(child,tb,pillsHost,state,depth-1);
 }
