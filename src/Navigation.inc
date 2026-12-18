@@ -682,6 +682,21 @@ static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state
     BOOL anyAnim=updateNavButtonPillLiveGS(entry,bar,pillsHost,state,inTrans);
     if(inTrans || anyAnim)startNavDisplayLinkGS(bar,state,0.55);
 }
+static BOOL gsNavHasVisibleTextOrImageGS(UIView *v,NSInteger depth){
+    if(!v || depth<=0 || v.hidden || v.alpha<0.02)return NO;
+    if([v isKindOfClass:UILabel.class]){
+        UILabel *l=(UILabel *)v;
+        if(l.text.length || l.attributedText.length)return YES;
+    }
+    if([v isKindOfClass:UIImageView.class]){
+        UIImageView *iv=(UIImageView *)v;
+        if(iv.image)return YES;
+    }
+    for(UIView *c in v.subviews){
+        if(gsNavHasVisibleTextOrImageGS(c,depth-1))return YES;
+    }
+    return NO;
+}
 static void scanNavButtonsGS(UIView *view,UINavigationBar *bar,GSUNavState *state,NSInteger depth){
     if(!view || depth<=0 || view.hidden || gsIsPlatterViewGS(view) || [view isKindOfClass:GSUNavPillsHost.class])return;
     if([view isKindOfClass:NSClassFromString(@"_UIBarBackground")] || [view isKindOfClass:UISearchBar.class])return;
@@ -704,7 +719,7 @@ static void scanNavButtonsGS(UIView *view,UINavigationBar *bar,GSUNavState *stat
        ![view isKindOfClass:UIControl.class] &&
        view.bounds.size.width>=24.0 && view.bounds.size.width<=240.0 &&
        view.bounds.size.height>=16.0 && view.bounds.size.height<=52.0 &&
-       gsNavHasVisibleContentGS(view,4)){
+       gsNavHasVisibleTextOrImageGS(view,4)){
         applyNavButtonGS(view,bar,state);
         return;
     }
@@ -1035,7 +1050,7 @@ static void scanToolbarButtonsGS(UIView *view,UIToolbar *tb,GSUNavPillsHost *pil
        ![view isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")]){
         if(!gsToolbarHasControlDescendantGS(view,5) &&
            ((view.userInteractionEnabled && gsToolbarButtonHasImageGS(view,5)) ||
-            (view.bounds.size.width>=28.0 && view.bounds.size.width<=240.0 && gsNavHasVisibleContentGS(view,4)))){
+            (view.bounds.size.width>=28.0 && view.bounds.size.width<=240.0 && gsNavHasVisibleTextOrImageGS(view,4)))){
             GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
             GSPlatterRemove(view);
             updateToolbarButtonPillGS(entry,tb,pillsHost,state);
@@ -1045,7 +1060,7 @@ static void scanToolbarButtonsGS(UIView *view,UIToolbar *tb,GSUNavPillsHost *pil
     if([view.superview isKindOfClass:NSClassFromString(@"_UIToolbarContentView")] &&
        [view isKindOfClass:UILabel.class] &&
        view.bounds.size.width>=28.0 && view.bounds.size.width<=240.0 &&
-       gsNavHasVisibleContentGS(view,2)){
+       gsNavHasVisibleTextOrImageGS(view,2)){
         GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
         GSPlatterRemove(view);
         updateToolbarButtonPillGS(entry,tb,pillsHost,state);
