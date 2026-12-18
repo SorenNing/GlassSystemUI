@@ -304,17 +304,20 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         field.background=nil;
     }
     CGFloat radius=MIN(field.bounds.size.height*0.5,24.0);
-    if(gsSearchIsSpotlightContextGS(field) || library || gsSearchExpectsDarkGlassGS(field)){
+    BOOL forceDark=!library && (gsSearchIsSpotlightContextGS(field) || gsSearchExpectsDarkGlassGS(field));
+    if(forceDark || library){
         if(!objc_getAssociatedObject(field,&gsPlatterKey)){
             UIView *glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
             glass.userInteractionEnabled=NO;
             objc_setAssociatedObject(field,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    UIView *glass=GSPlatterApply(field,field.bounds,radius,25.0,85.0,68.0,55.0);
-    if(glass && (gsSearchIsSpotlightContextGS(field) || library || gsSearchExpectsDarkGlassGS(field))){
-        if(glass.overrideUserInterfaceStyle!=UIUserInterfaceStyleDark){
-            glass.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+    CGFloat transparency=library?38.0:25.0;
+    UIView *glass=GSPlatterApply(field,field.bounds,radius,transparency,85.0,68.0,55.0);
+    if(glass){
+        UIUserInterfaceStyle desired=forceDark?UIUserInterfaceStyleDark:UIUserInterfaceStyleUnspecified;
+        if(glass.overrideUserInterfaceStyle!=desired){
+            glass.overrideUserInterfaceStyle=desired;
             [glass setNeedsLayout];
             [glass layoutIfNeeded];
         }

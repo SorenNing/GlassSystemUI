@@ -55,6 +55,32 @@ static BOOL gsDockTargetGS(CGRect root,CGRect safe,CGRect tab,CGRect keyboard,CG
 static GSUDockHost *dockHostGS(UISearchBar *bar){
     GSUDockLink *link=objc_getAssociatedObject(bar,&gsDockLink);return link.host;
 }
+static NSHashTable<GSUDockHost *> *gsAllDockHostsGS(void){
+    static NSHashTable<GSUDockHost *> *hosts;static dispatch_once_t once;
+    dispatch_once(&once,^{hosts=[NSHashTable weakObjectsHashTable];});
+    return hosts;
+}
+static BOOL gsDeduplicateDockHostsOnWindowGS(GSUDockHost *current,UIWindow *w){
+    if(!current || !w)return NO;
+    NSHashTable<GSUDockHost *> *hosts=gsAllDockHostsGS();
+    if(![hosts containsObject:current])[hosts addObject:current];
+    UIView *curNavView=current.navigation.viewIfLoaded;
+    for(GSUDockHost *other in hosts.allObjects){
+        if(!other || other==current || other.stopped)continue;
+        UIWindow *ow=other.navigation.viewIfLoaded.window ?: other.window;
+        if(ow && ow!=w)continue;
+        if(!ow || other.bar==current.bar || (current.controller && other.controller==current.controller)){
+            [other stop];
+            continue;
+        }
+        UIView *otherNavView=other.navigation.viewIfLoaded;
+        if(curNavView && otherNavView && [otherNavView isDescendantOfView:curNavView] && other.alpha>0.01 && !other.hidden){
+            return NO;
+        }
+        [other stop];
+    }
+    return YES;
+}
 static BOOL dockRejectedGS(__unused UISearchBar *bar){
     return NO;
 }
@@ -265,6 +291,11 @@ static BOOL dockRejectedGS(__unused UISearchBar *bar){
     if(!gsDockTargetGS(root.bounds,safe,tabRect,kbRect,&target,&reserve)){
         [self restoreNativeBarVisibility];
         self.adjusting=NO;return;
+    }
+    if(!gsDeduplicateDockHostsOnWindowGS(self,w)){
+        self.adjusting=NO;
+        [self stop];
+        return;
     }
     [self suppressNativeBarVisibility];
     [UIView performWithoutAnimation:^{
