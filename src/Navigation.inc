@@ -672,7 +672,18 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
 static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state){
     if(!btn || !bar)return;
     BOOL isPhotoOverlay=[btn isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")];
-    if(!isPhotoOverlay)gsNavApplyLabelColorGS(btn,6);
+    BOOL isSegmented=[btn isKindOfClass:UISegmentedControl.class];
+    if(isSegmented){
+        UISegmentedControl *seg=(UISegmentedControl *)btn;
+        seg.backgroundColor=UIColor.clearColor;
+        seg.layer.backgroundColor=UIColor.clearColor.CGColor;
+        for(UIView *sub in seg.subviews){
+            if([sub isKindOfClass:UIImageView.class] && sub.bounds.size.width>=seg.bounds.size.width*0.7){
+                sub.alpha=0.0;
+            }
+        }
+    }
+    if(!isPhotoOverlay && !isSegmented)gsNavApplyLabelColorGS(btn,6);
     GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
     if(!pillsHost)return;
     GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(btn,state,!isPhotoOverlay,YES);
@@ -717,9 +728,9 @@ static void scanNavButtonsGS(UIView *view,UINavigationBar *bar,GSUNavState *stat
        ![view isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")] &&
        ![view isKindOfClass:NSClassFromString(@"_UINavigationBarLargeTitleView")] &&
        ![view isKindOfClass:UIControl.class] &&
-       view.bounds.size.width>=24.0 && view.bounds.size.width<=240.0 &&
-       view.bounds.size.height>=16.0 && view.bounds.size.height<=52.0 &&
-       gsNavHasVisibleTextOrImageGS(view,4)){
+       view.bounds.size.width>=24.0 && view.bounds.size.width<=280.0 &&
+       view.bounds.size.height>=16.0 && view.bounds.size.height<=64.0 &&
+       gsNavHasVisibleTextOrImageGS(view,5)){
         applyNavButtonGS(view,bar,state);
         return;
     }
@@ -1057,9 +1068,10 @@ static void scanToolbarButtonsGS(UIView *view,UIToolbar *tb,GSUNavPillsHost *pil
             return;
         }
     }
-    if([view.superview isKindOfClass:NSClassFromString(@"_UIToolbarContentView")] &&
-       [view isKindOfClass:UILabel.class] &&
-       view.bounds.size.width>=28.0 && view.bounds.size.width<=240.0 &&
+    if([view isKindOfClass:UILabel.class] &&
+       !gsToolbarHasControlDescendantGS(view,2) &&
+       view.bounds.size.width>=28.0 && view.bounds.size.width<=260.0 &&
+       view.bounds.size.height>=14.0 && view.bounds.size.height<=48.0 &&
        gsNavHasVisibleTextOrImageGS(view,2)){
         GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
         GSPlatterRemove(view);
