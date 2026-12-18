@@ -133,7 +133,12 @@ static void gsSafariCollectToolbarItemsGS(UIToolbar *tb,NSMutableArray<UIBarButt
         items=rep.items;
     }
     for(UIBarButtonItem *it in items){
-        if(it.isSystemItem && (it.systemItem==UIBarButtonSystemItemFlexibleSpace || it.systemItem==UIBarButtonSystemItemFixedSpace))continue;
+        if([it respondsToSelector:@selector(isSystemItem)] && ((BOOL(*)(id,SEL))objc_msgSend)(it,@selector(isSystemItem))){
+            if([it respondsToSelector:@selector(systemItem)]){
+                NSInteger sys=((NSInteger(*)(id,SEL))objc_msgSend)(it,@selector(systemItem));
+                if(sys==UIBarButtonSystemItemFlexibleSpace || sys==UIBarButtonSystemItemFixedSpace)continue;
+            }
+        }
         if(it.title.length || it.image || it.customView || it.target || it.primaryAction || it.menu){
             [outItems addObject:it];
         }
