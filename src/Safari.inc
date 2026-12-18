@@ -186,9 +186,10 @@ static void gsSafariUpdateCircleButtonGS(UIButton *btn,BOOL visible,BOOL enabled
     if(!btn)return;
     [UIView performWithoutAnimation:^{
         btn.userInteractionEnabled=visible;
-        btn.alpha=visible?(enabled?1.0:0.42):0.0;
+        btn.alpha=visible?1.0:0.0;
         btn.enabled=enabled;
-        btn.tintColor=UIColor.labelColor;
+        btn.tintColor=enabled?UIColor.labelColor:[UIColor.labelColor colorWithAlphaComponent:0.35];
+        if(btn.imageView)btn.imageView.alpha=enabled?1.0:0.35;
         if(visible && navRectGS(frame)){
             if(!CGRectEqualToRect(btn.frame,frame))btn.frame=frame;
             CGFloat r=MIN(btn.bounds.size.width,btn.bounds.size.height)*0.5;
@@ -313,13 +314,31 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     }];
 
     if(!threePiece){
+        BOOL keepTbHidden=(showingAlt || isTabOverviewTb || isMin);
         [UIView performWithoutAnimation:^{
-            if(tb){tb.alpha=1.0;tb.userInteractionEnabled=YES;}
+            if(tb){
+                if(keepTbHidden){
+                    if(tb.alpha>0.01)tb.alpha=0.0;
+                    tb.userInteractionEnabled=NO;
+                }else{
+                    tb.alpha=1.0;
+                    tb.userInteractionEnabled=YES;
+                }
+            }
             if(state.barHost)state.barHost.alpha=0.0;
         }];
         gsSafariUpdateCircleButtonGS(state.leftButton,NO,NO,CGRectZero);
         gsSafariUpdateCircleButtonGS(state.rightButton,NO,NO,CGRectZero);
-        if(cap)gsSafariStyleCapsuleViewGS(cap,YES);
+        if([cv respondsToSelector:@selector(numberOfItems)] && [cv respondsToSelector:@selector(viewForItemAtIndex:)]){
+            unsigned long long cnt=((unsigned long long(*)(id,SEL))objc_msgSend)(cv,@selector(numberOfItems));
+            unsigned long long lim=(cnt>16)?16:cnt;
+            for(unsigned long long i=0;i<lim;i++){
+                UIView *itemCap=((UIView *(*)(id,SEL,long long))objc_msgSend)(cv,@selector(viewForItemAtIndex:),(long long)i);
+                if(itemCap)gsSafariStyleCapsuleViewGS(itemCap,YES);
+            }
+        }else if(cap){
+            gsSafariStyleCapsuleViewGS(cap,YES);
+        }
         return;
     }
 
@@ -462,6 +481,15 @@ static void gsSafariTabOverviewToolbarGS(UIView *tb){
         }
         CGRect frameInHost=gsNavButtonPlatterRectGS(boxInHost,pillsHost.bounds,hasLabel);
         if(!navRectGS(frameInHost) || frameInHost.size.width<16 || frameInHost.size.height<16)continue;
+        CGFloat maxRight=CGRectGetMaxX(pillsHost.bounds)-6.0;
+        if(frameInHost.origin.x<6.0){
+            CGFloat diff=6.0-frameInHost.origin.x;
+            frameInHost.origin.x=6.0;
+            frameInHost.size.width=MAX(24.0,frameInHost.size.width-diff);
+        }
+        if(CGRectGetMaxX(frameInHost)>maxRight){
+            frameInHost.size.width=MAX(24.0,maxRight-frameInHost.origin.x);
+        }
         CGFloat radius=MIN(frameInHost.size.width,frameInHost.size.height)*0.5;
         if(!entry.pill){
             UIView *glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
@@ -469,12 +497,13 @@ static void gsSafariTabOverviewToolbarGS(UIView *tb){
             entry.pill=glass;
         }
         UIView *pill=entry.pill;
+        CGFloat targetAlpha=MAX(0.0,MIN(1.0,btn.alpha));
         [UIView performWithoutAnimation:^{
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             if(pill.superview!=pillsHost){[pill removeFromSuperview];[pillsHost addSubview:pill];}
             if(!CGRectEqualToRect(pill.frame,frameInHost))pill.frame=frameInHost;
-            if(fabs(pill.alpha-1.0)>0.01)pill.alpha=1.0;
+            if(fabs(pill.alpha-targetAlpha)>0.01)pill.alpha=targetAlpha;
             GSConfigurePlatter((__bridge void *)pill,radius,24.0,85.0,68.0,55.0);
             [CATransaction commit];
         }];
