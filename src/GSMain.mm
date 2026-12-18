@@ -250,13 +250,17 @@ static void installPhotoNavGS(void){
     if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installPhotoNavGS();});}];
 }
 static void installShareGS(void){
-    static id listener;static BOOL contentReady=NO,groupReady=NO,cellReady=NO;
-    if(contentReady && groupReady && cellReady)return;
+    static id listener;static BOOL contentReady=NO,groupReady=NO,cellReady=NO,heroReady=NO,sceneReady=NO;
+    if(contentReady && groupReady && cellReady && heroReady && sceneReady)return;
     Class content=NSClassFromString(@"UIActivityContentViewController");
     Class groupCell=NSClassFromString(@"UIActivityActionGroupCell");
     Class cell=NSClassFromString(@"UIActivityActionCell");
+    Class heroCell=NSClassFromString(@"UIActivityHeroActionCell");
+    Class sceneVC=NSClassFromString(@"SHSheetSceneViewController");
     if(content && !contentReady){
         contentReady=YES;
+        afterBoolGS(content,@selector(viewWillAppear:),^(id vc){shareHostGS(vc);});
+        afterBoolGS(content,@selector(viewDidAppear:),^(id vc){shareHostGS(vc);});
         afterLayoutGS(content,@selector(viewDidLayoutSubviews),^(id vc){shareHostGS(vc);});
         afterBoolGS(content,@selector(viewDidDisappear:),^(UIViewController *vc){shareDetachGS(vc);});
     }
@@ -270,7 +274,17 @@ static void installShareGS(void){
         afterLayoutGS(cell,@selector(didMoveToWindow),^(id view){shareCellGS(view);});
         afterLayoutGS(cell,@selector(layoutSubviews),^(id view){shareCellGS(view);});
     }
-    if(contentReady && groupReady && cellReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
+    if(heroCell && !heroReady){
+        heroReady=YES;
+        afterLayoutGS(heroCell,@selector(didMoveToWindow),^(id view){shareCellGS(view);});
+        afterLayoutGS(heroCell,@selector(layoutSubviews),^(id view){shareCellGS(view);});
+    }
+    if(sceneVC && !sceneReady){
+        sceneReady=YES;
+        afterBoolGS(sceneVC,@selector(viewWillAppear:),^(id vc){shareActivityGS(vc);});
+        afterLayoutGS(sceneVC,@selector(viewDidLayoutSubviews),^(id vc){shareActivityGS(vc);});
+    }
+    if(contentReady && groupReady && cellReady && heroReady && sceneReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
     if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note){dispatch_async(dispatch_get_main_queue(),^{installShareGS();});}];
 }
 static void installLibraryGS(void){

@@ -6,6 +6,7 @@
 static void releaseShareMaterialGS(GSUShareMaterial *m);
 static void shareApplyTreeGS(UIView *root,id owner);
 static void shareRestoreOwnerGS(id owner);
+static void shareClearHostSceneBackdropGS(UIViewController *vc);
 
 @interface GSUShareMaterial : NSObject
 @property(nonatomic,weak) UIVisualEffectView *view;
@@ -137,10 +138,13 @@ static void shareApplyTreeGS(UIView *root,id owner){
     if(!v)return;
     CGRect target=[self frameOfPresentedViewInContainerView];
     if(CGAffineTransformIsIdentity(v.transform) && !CGRectEqualToRect(v.frame,target))v.frame=target;
+    if(v.backgroundColor && ![v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=UIColor.clearColor;
+    if(v.isOpaque)v.opaque=NO;
     v.clipsToBounds=YES;
     v.layer.cornerCurve=kCACornerCurveContinuous;
     v.layer.cornerRadius=38.0;
     GSPlatterApply(v,v.bounds,38.0,22.0,85.0,70.0,75.0);
+    shareClearHostSceneBackdropGS(self.presentedViewController);
     shareApplyTreeGS(v,self.presentedViewController);
 }
 @end
@@ -216,18 +220,98 @@ static void prepareShareGS(UIViewController *v){
     v.transitioningDelegate=t;
     GSLog(@"share",@"card-prepared",[NSString stringWithFormat:@"cls=%@ oldStyle=%ld",NSStringFromClass(v.class),(long)style]);
 }
+static void shareClearViewOpaqueGS(UIView *v){
+    if(!v)return;
+    if(v.backgroundColor && ![v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=UIColor.clearColor;
+    if(v.isOpaque)v.opaque=NO;
+}
+static void shareClearHostSceneBackdropGS(UIViewController *vc){
+    if(!vc || !GSOn(@"Share"))return;
+    shareClearViewOpaqueGS(vc.viewIfLoaded);
+    for(UIViewController *child in vc.childViewControllers){
+        if(shareKindGS(child,@"SHSheetSceneViewController") || shareKindGS(child,@"SHSheetCustomSceneViewController")){
+            shareClearViewOpaqueGS(child.viewIfLoaded);
+            id sceneView=shareSafeKVCGS(child,@"sceneView") ?: shareSafeKVCGS(child,@"_sceneView");
+            if([sceneView isKindOfClass:UIView.class])shareClearViewOpaqueGS((UIView *)sceneView);
+        }
+    }
+}
+static void shareClearServiceBackdropGS(UIViewController *vc){
+    if(!vc || !GSOn(@"Share"))return;
+    UIView *root=vc.viewIfLoaded;
+    if(!root)return;
+    if(shareIsServiceProcessGS()){
+        if(root.backgroundColor && ![root.backgroundColor isEqual:UIColor.clearColor])root.backgroundColor=UIColor.clearColor;
+        if(root.isOpaque)root.opaque=NO;
+        UIView *navView=vc.navigationController.viewIfLoaded;
+        if(navView){
+            if(navView.backgroundColor && ![navView.backgroundColor isEqual:UIColor.clearColor])navView.backgroundColor=UIColor.clearColor;
+            if(navView.isOpaque)navView.opaque=NO;
+        }
+        UIWindow *win=root.window;
+        if(win){
+            if(win.backgroundColor && ![win.backgroundColor isEqual:UIColor.clearColor])win.backgroundColor=UIColor.clearColor;
+            if(win.isOpaque)win.opaque=NO;
+        }
+    }
+    id bgObj=shareSafeKVCGS(vc,@"backgroundView") ?: shareSafeKVCGS(vc,@"_backgroundView");
+    if([bgObj isKindOfClass:UIVisualEffectView.class]){
+        UIVisualEffectView *bg=(UIVisualEffectView *)bgObj;
+        if(bg.effect)[UIView performWithoutAnimation:^{bg.effect=nil;}];
+        if(bg.alpha>0.01)[UIView performWithoutAnimation:^{bg.alpha=0.0;}];
+    }
+    id cvObj=shareSafeKVCGS(vc,@"activityCollectionView") ?: shareSafeKVCGS(vc,@"_activityCollectionView");
+    if([cvObj isKindOfClass:UICollectionView.class]){
+        UICollectionView *cv=(UICollectionView *)cvObj;
+        if(cv.backgroundColor && ![cv.backgroundColor isEqual:UIColor.clearColor])cv.backgroundColor=UIColor.clearColor;
+        if(cv.backgroundView)cv.backgroundView=nil;
+    }
+}
+static void shareApplyCellGlassGS(UIView *cell){
+    if(!cell || !shareCellTargetGS(cell))return;
+    if(!GSOn(@"Share") || !cell.window){
+        GSPlatterRemove(cell);
+        return;
+    }
+    id effObj=shareSafeKVCGS(cell,@"effectView");
+    if([effObj isKindOfClass:UIVisualEffectView.class]){
+        UIVisualEffectView *ev=(UIVisualEffectView *)effObj;
+        if(ev.effect)[UIView performWithoutAnimation:^{ev.effect=nil;}];
+        if(ev.alpha>0.01)[UIView performWithoutAnimation:^{ev.alpha=0.0;}];
+    }
+    id fillObj=shareSafeKVCGS(cell,@"fillView");
+    if([fillObj isKindOfClass:UIView.class]){
+        UIView *fv=(UIView *)fillObj;
+        if(fv.alpha>0.01)[UIView performWithoutAnimation:^{fv.alpha=0.0;}];
+    }
+    id platterObj=shareSafeKVCGS(cell,@"platterView");
+    if([platterObj isKindOfClass:UIView.class]){
+        UIView *pv=(UIView *)platterObj;
+        if(pv.backgroundColor && ![pv.backgroundColor isEqual:UIColor.clearColor])pv.backgroundColor=UIColor.clearColor;
+    }
+    UIView *host=[cell isKindOfClass:UICollectionViewCell.class]?[(UICollectionViewCell *)cell contentView]:cell;
+    if(!host || host.bounds.size.width<24 || host.bounds.size.height<24)return;
+    CGRect target=host.bounds;
+    BOOL isHero=shareKindGS(cell,@"UIActivityHeroActionCell");
+    CGFloat radius=isHero?MIN(target.size.width,target.size.height)*0.5:MIN(18.0,target.size.height*0.42);
+    if(host.clipsToBounds)host.clipsToBounds=NO;
+    GSPlatterApply(host,target,radius,25.0,85.0,68.0,55.0);
+}
 static void shareActivityGS(UIViewController *vc){
     if(!vc)return;
+    shareClearHostSceneBackdropGS(vc);
     shareApplyTreeGS(vc.viewIfLoaded,vc);
 }
 static void shareHostGS(UIViewController *vc){
     if(!vc)return;
+    shareClearServiceBackdropGS(vc);
     shareApplyTreeGS(vc.viewIfLoaded,vc);
     shareActionsGS(vc);
 }
 static void shareCellGS(UIView *cell){
     if(!cell || !shareCellTargetGS(cell))return;
     shareApplyTreeGS(cell,cell);
+    shareApplyCellGlassGS(cell);
 }
 static void shareDetachGS(UIViewController *vc){
     if(!vc)return;
@@ -236,7 +320,15 @@ static void shareDetachGS(UIViewController *vc){
 }
 static void shareSettingsChangedGS(void){
     for(id owner in shareOwnersGS().allObjects){
-        if([owner isKindOfClass:UIViewController.class])shareApplyTreeGS([(UIViewController *)owner viewIfLoaded],owner);
-        else if([owner isKindOfClass:UIView.class])shareApplyTreeGS((UIView *)owner,owner);
+        if([owner isKindOfClass:UIViewController.class]){
+            UIViewController *vc=(UIViewController *)owner;
+            shareClearHostSceneBackdropGS(vc);
+            shareClearServiceBackdropGS(vc);
+            shareApplyTreeGS(vc.viewIfLoaded,vc);
+        }else if([owner isKindOfClass:UIView.class]){
+            UIView *v=(UIView *)owner;
+            shareApplyTreeGS(v,v);
+            if(shareCellTargetGS(v))shareApplyCellGlassGS(v);
+        }
     }
 }

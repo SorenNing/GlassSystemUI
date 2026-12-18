@@ -1,8 +1,18 @@
 // Optimized 0.1.0 local horizontal quick-actions row for all ShareSheets:
 // transparent background, circular GlassPlatter buttons, compact height feedback,
 // compatible with iOS 17 UIActivityActionGroupCell & independent UICollectionView delegate.
-static char shareActionKey,shareExpandedKey,shareCompactHeightKey;
+static char shareActionKey,shareExpandedKey,shareCompactHeightKey,shareHiddenCellsKey;
 static void shareNotifyCardLayoutGS(UIViewController *vc);
+static void shareRestoreHiddenCellsGS(UIViewController *vc){
+    NSHashTable<UIView *> *hidden=objc_getAssociatedObject(vc,&shareHiddenCellsKey);
+    if(hidden){
+        for(UIView *c in hidden.allObjects){
+            if(c.alpha<0.99)[UIView performWithoutAnimation:^{c.alpha=1.0;}];
+        }
+        [hidden removeAllObjects];
+        objc_setAssociatedObject(vc,&shareHiddenCellsKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
 static UIView *shareFindGS(UIView *v,Class cls,int depth){
     if(!v)return nil;
     if([v isKindOfClass:cls])return v;
@@ -18,6 +28,7 @@ static UIViewController *shareActivityOwnerGS(UIViewController *vc){
 static void shareActionsClearGS(UIViewController *vc){
     UIView *old=objc_getAssociatedObject(vc,&shareActionKey);
     if(old){[old removeFromSuperview];objc_setAssociatedObject(vc,&shareActionKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    shareRestoreHiddenCellsGS(vc);
     UIViewController *owner=shareActivityOwnerGS(vc);
     if(objc_getAssociatedObject(owner,&shareCompactHeightKey)){
         objc_setAssociatedObject(owner,&shareCompactHeightKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -42,16 +53,17 @@ static void shareActionsGS(UIViewController *vc){
         return;
     }
     NSMutableArray<NSIndexPath *> *paths=[NSMutableArray array];
+    BOOL inService=shareIsServiceProcessGS();
     for(NSIndexPath *p in cv.indexPathsForVisibleItems){
         UICollectionViewCell *c=[cv cellForItemAtIndexPath:p];
-        if(!c || shareHasRemoteGS(c,4))continue;
+        if(!c || (!inService && shareHasRemoteGS(c,4)))continue;
         if((actionCls && [c isKindOfClass:actionCls]) || (groupCls && [c isKindOfClass:groupCls]))[paths addObject:p];
     }
     [paths sortUsingSelector:@selector(compare:)];
-    if(!paths.count || [paths.firstObject item]!=0){[old removeFromSuperview];return;}
+    if(!paths.count || [paths.firstObject item]!=0){[old removeFromSuperview];shareRestoreHiddenCellsGS(vc);return;}
     UICollectionViewCell *firstCell=[cv cellForItemAtIndexPath:paths.firstObject];
     CGFloat y=CGRectGetMinY([firstCell convertRect:firstCell.bounds toView:root]);
-    if(y<90 || root.bounds.size.height-y<96){[old removeFromSuperview];return;}
+    if(y<90 || root.bounds.size.height-y<96){[old removeFromSuperview];shareRestoreHiddenCellsGS(vc);return;}
     CGFloat rowH=110.0;
     CGRect frame=CGRectMake(0,y,root.bounds.size.width,rowH);
     CGFloat compactH=y+118.0;
@@ -60,32 +72,48 @@ static void shareActionsGS(UIViewController *vc){
         objc_setAssociatedObject(owner,&shareCompactHeightKey,@(compactH),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         shareNotifyCardLayoutGS(owner);
     }
-    if(old.superview && CGRectEqualToRect(old.frame,frame))return;
+    if(old.superview && CGRectEqualToRect(old.frame,frame)){
+        NSHashTable<UIView *> *hidden=objc_getAssociatedObject(vc,&shareHiddenCellsKey);
+        if(!hidden){hidden=[NSHashTable weakObjectsHashTable];objc_setAssociatedObject(vc,&shareHiddenCellsKey,hidden,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+        for(NSIndexPath *hp in paths){
+            UIView *hc=[cv cellForItemAtIndexPath:hp];
+            if(hc){[hidden addObject:hc];if(hc.alpha>0.01)[UIView performWithoutAnimation:^{hc.alpha=0.0;}];}
+        }
+        return;
+    }
     [old removeFromSuperview];
     UIView *row=[[UIView alloc] initWithFrame:frame];
     row.backgroundColor=UIColor.clearColor;
     NSInteger count=MIN(3,(NSInteger)paths.count);
     CGFloat w=frame.size.width/(count+1);
     __weak UIViewController *weakOwner=owner;
+    __weak UIViewController *weakVC=vc;
     __weak UICollectionView *list=cv;
     __weak UIView *weakRow=row;
     for(NSInteger i=0;i<=count;i++){
         NSIndexPath *p=i<count?paths[i]:nil;
         UICollectionViewCell *cell=p?[cv cellForItemAtIndexPath:p]:nil;
         UILabel *title=(UILabel *)shareFindGS(cell,UILabel.class,6);
-        NSString *name=p?title.text:@"查看更多";
-        UIImage *icon=p?[(UIImageView *)shareFindGS(cell,UIImageView.class,6) image]:[UIImage systemImageNamed:@"chevron.down"];
-        if(!icon || !name.length || (p && !cell.userInteractionEnabled))return;
+        NSString *kvcTitle=p?(NSString *)shareSafeKVCGS(cell,@"title"):nil;
+        NSString *name=p?(title.text.length?title.text:([kvcTitle isKindOfClass:NSString.class]?kvcTitle:nil)):@"查看更多";
+        UIImage *imgFound=p?[(UIImageView *)shareFindGS(cell,UIImageView.class,6) image]:nil;
+        if(p && !imgFound){
+            id kvcImg=shareSafeKVCGS(cell,@"image");
+            if([kvcImg isKindOfClass:UIImage.class])imgFound=(UIImage *)kvcImg;
+        }
+        UIImage *icon=p?imgFound:[UIImage systemImageNamed:@"chevron.down"];
+        if(!icon || !name.length || (p && !cell.userInteractionEnabled)){shareRestoreHiddenCellsGS(vc);return;}
         __weak UICollectionViewCell *original=cell;
         UIAction *tap=[UIAction actionWithHandler:^(__unused UIAction *sender){
-            UICollectionView *l=list;UIViewController *top=weakOwner;
+            UICollectionView *l=list;UIViewController *top=weakOwner;UIViewController *hostVC=weakVC;
             if(!top)return;
             UICollectionViewCell *live=p?[l cellForItemAtIndexPath:p]:nil;
             id<UICollectionViewDelegate> del=l.delegate;
-            if(!p || !live || live!=original || !del || !live.userInteractionEnabled || ![[(UILabel *)shareFindGS(live,UILabel.class,6) text] isEqual:name]){
+            if(!p || !live || live!=original || !del || !live.userInteractionEnabled){
                 objc_setAssociatedObject(top,&shareExpandedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(top,&shareCompactHeightKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [weakRow removeFromSuperview];
+                if(hostVC)shareRestoreHiddenCellsGS(hostVC);
                 shareNotifyCardLayoutGS(top);
                 GSLog(@"share",@"expanded",@"user-tapped-more");
                 return;
@@ -107,6 +135,12 @@ static void shareActionsGS(UIViewController *vc){
         label.text=name;[b addSubview:label];
         [row addSubview:b];
     }
+    NSHashTable<UIView *> *hidden=[NSHashTable weakObjectsHashTable];
+    for(NSIndexPath *hp in paths){
+        UIView *hc=[cv cellForItemAtIndexPath:hp];
+        if(hc){[hidden addObject:hc];if(hc.alpha>0.01)[UIView performWithoutAnimation:^{hc.alpha=0.0;}];}
+    }
+    objc_setAssociatedObject(vc,&shareHiddenCellsKey,hidden,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(vc,&shareActionKey,row,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [root addSubview:row];
     GSLog(@"share",@"actions-row",[NSString stringWithFormat:@"cnt=%ld y=%.0f compact=%.0f",(long)count,y,compactH]);

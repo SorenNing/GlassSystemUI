@@ -25,10 +25,17 @@ static BOOL sharePureEffectGS(UIVisualEffectView *vev){
     return YES;
 }
 static BOOL shareCellTargetGS(UIView *view){
-    return shareKindGS(view,@"UIActivityActionGroupCell") || shareKindGS(view,@"UIActivityActionCell");
+    return shareKindGS(view,@"UIActivityActionGroupCell") || shareKindGS(view,@"UIActivityHeroActionCell") || shareKindGS(view,@"UIActivityActionCell");
 }
 static BOOL shareCollectionTargetGS(UIView *view){
     return shareKindGS(view,@"_UIActivityContentCollectionView") || [view isKindOfClass:UICollectionView.class];
+}
+static BOOL shareIsServiceProcessGS(void){
+    return [bundle.lowercaseString isEqual:@"com.apple.sharinguiservice"];
+}
+static id shareSafeKVCGS(id obj,NSString *key){
+    if(!obj || !key.length)return nil;
+    @try{return [obj valueForKey:key];}@catch(__unused NSException *e){return nil;}
 }
 static BOOL shareDelegateSystemGS(id delegate){
     if(!delegate)return YES;
