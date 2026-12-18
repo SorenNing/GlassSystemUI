@@ -36,13 +36,14 @@ static UISearchBar *candidateBarGS(UINavigationController *nav,UIViewController 
 }
 static void updateDockGS(UINavigationController *nav){
     UIViewController *vc=nav.topViewController;
-    UINavigationItem *item=nav.navigationBar.topItem ?: vc.navigationItem;
-    if(!item.searchController && vc.navigationItem.searchController)item=vc.navigationItem;
-    UISearchController *sc=item.searchController;
     GSUDockHost *g=objc_getAssociatedObject(nav,&previousDock);
     if(g && g.adjusting)return;
+    UINavigationItem *item=(g && g.detachedFromItem && g.owner==vc && g.item)?g.item:(nav.navigationBar.topItem ?: vc.navigationItem);
+    if(!item.searchController && vc.navigationItem.searchController)item=vc.navigationItem;
+    UISearchController *sc=item.searchController;
     BOOL valid=vc && nav.viewIfLoaded.window && nav.viewIfLoaded.bounds.size.height>300 && !keepTop(vc);
-    if(g && (g.stopped || !valid || g.owner!=vc || (g.item && (g.item!=item || g.controller!=sc)))){
+    BOOL sameSC=g && ((g.controller==sc) || (g.detachedFromItem && !sc && g.heldController==g.controller));
+    if(g && (g.stopped || !valid || g.owner!=vc || (g.item && (g.item!=item || !sameSC)))){
         [g stop];objc_setAssociatedObject(nav,&previousDock,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);g=nil;
     }
     if(!valid){

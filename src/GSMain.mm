@@ -299,18 +299,24 @@ static void installLibraryGS(void){
     if(barReady && fieldReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
     if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installLibraryGS();});}];
 }
+static BOOL gsIsHardExcludedBundleGS(NSString *bid){
+    if(!bid.length)return YES;
+    if([@[@"com.tencent.xin",@"com.tencent.ning.xin",@"com.tencent.mqq",@"com.tencent.tim",@"com.unionpay.chsp"] containsObject:bid])return YES;
+    if([bid hasPrefix:@"com.unionpay."])return YES;
+    return NO;
+}
 static void installGS(void){
     static dispatch_once_t once;
     dispatch_once(&once,^{
         bundle=NSBundle.mainBundle.bundleIdentifier;
-        if(!bundle.length || ![bundle hasPrefix:@"com.apple."])return;
+        if(gsIsHardExcludedBundleGS(bundle))return;
         reloadGS();static int token;
         notify_register_dispatch("com.ning.glasssystemui.changed",&token,dispatch_get_main_queue(),^(__unused int t){
             reloadGS();
             navSettingsChangedGS();
             gsSearchSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.19 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.20 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));

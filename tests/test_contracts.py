@@ -35,16 +35,19 @@ for marker in [
     'GSUNativeSearchState',
     'SPUIHeaderBlurView',
     'installSpotlightGS',
-    'hasPrefix:@"com.apple."',
+    'gsIsHardExcludedBundleGS',
+    'com.tencent.xin',
+    'com.tencent.mqq',
+    'com.unionpay.chsp',
+    'detachedFromItem',
+    'heldController',
     'dispatch_once',
     'UIAccessibilityIsReduceTransparencyEnabled',
 ]:
     assert marker in src, marker
 
 filter_bundles = plistlib.loads((root/'src/Filter.plist').read_bytes())['Filter']['Bundles']
-assert 'com.apple.UIKit' not in filter_bundles
-assert 'com.apple.springboard' in filter_bundles and 'com.apple.Preferences' in filter_bundles and 'com.apple.Spotlight' in filter_bundles
-assert all(b.startswith('com.apple.') for b in filter_bundles)
+assert filter_bundles == ['com.apple.springboard', 'com.apple.UIKit'], filter_bundles
 assert 'var useScrubbedBlur: Bool = true' in (root/'src/GSGlassPlatterView.swift').read_text()
 
 for forbidden in [

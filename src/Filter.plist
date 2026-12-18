@@ -7,46 +7,7 @@
 		<key>Bundles</key>
 		<array>
 			<string>com.apple.springboard</string>
-			<string>com.apple.Spotlight</string>
-			<string>com.apple.Preferences</string>
-			<string>com.apple.DocumentsApp</string>
-			<string>com.apple.mobileslideshow</string>
-			<string>com.apple.MobileAddressBook</string>
-			<string>com.apple.mobilephone</string>
-			<string>com.apple.MobileSMS</string>
-			<string>com.apple.mobilemail</string>
-			<string>com.apple.mobilenotes</string>
-			<string>com.apple.reminders</string>
-			<string>com.apple.mobilecal</string>
-			<string>com.apple.AppStore</string>
-			<string>com.apple.Music</string>
-			<string>com.apple.podcasts</string>
-			<string>com.apple.iBooks</string>
-			<string>com.apple.mobilesafari</string>
-			<string>com.apple.Health</string>
-			<string>com.apple.Home</string>
-			<string>com.apple.shortcuts</string>
-			<string>com.apple.Passbook</string>
-			<string>com.apple.Maps</string>
-			<string>com.apple.weather</string>
-			<string>com.apple.mobiletimer</string>
-			<string>com.apple.VoiceMemos</string>
-			<string>com.apple.stocks</string>
-			<string>com.apple.tips</string>
-			<string>com.apple.Translate</string>
-			<string>com.apple.freeform</string>
-			<string>com.apple.journal</string>
-			<string>com.apple.Fitness</string>
-			<string>com.apple.tv</string>
-			<string>com.apple.facetime</string>
-			<string>com.apple.findmy</string>
-			<string>com.apple.Bridge</string>
-			<string>com.apple.news</string>
-			<string>com.apple.measure</string>
-			<string>com.apple.compass</string>
-			<string>com.apple.calculator</string>
-			<string>com.apple.Magnifier</string>
-			<string>com.apple.supportapp</string>
+			<string>com.apple.UIKit</string>
 		</array>
 	</dict>
 </dict>

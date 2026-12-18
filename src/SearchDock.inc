@@ -32,11 +32,15 @@ static BOOL gsDockTargetGS(CGRect root,CGRect safe,CGRect tab,CGRect keyboard,CG
 @property(nonatomic,weak) UIViewController *owner;
 @property(nonatomic,weak) UINavigationItem *item;
 @property(nonatomic,weak) UISearchController *controller;
+@property(nonatomic,strong) UISearchController *heldController;
 @property(nonatomic,weak) UISearchBar *bar;
+@property(nonatomic,weak) UITableView *savedTable;
+@property(nonatomic,strong) UIView *savedTableHeader;
 @property(nonatomic,strong) UIImageView *iconView;
 @property(nonatomic,strong) UILabel *placeholderLabel;
 @property(nonatomic,strong) UIImageView *micView;
-@property(nonatomic) BOOL adjusting,stopped,reserved,barSuppressed;
+@property(nonatomic) BOOL adjusting,stopped,reserved,barSuppressed,detachedFromItem;
+@property(nonatomic) CFTimeInterval activateGraceUntil;
 @property(nonatomic,weak) UIViewController *insetOwner;
 @property(nonatomic) CGFloat insetBase,insetAdded;
 @property(nonatomic) CGRect keyboardFrame;
@@ -147,11 +151,39 @@ static BOOL dockRejectedGS(__unused UISearchBar *bar){
 - (BOOL)isSearchActive {
     UISearchController *sc=self.controller;
     UISearchBar *b=self.bar;
-    if(sc && (sc.active || sc.isBeingPresented) && !sc.isBeingDismissed)return YES;
+    if(sc && sc.isBeingDismissed){self.activateGraceUntil=0;return NO;}
+    if(self.activateGraceUntil>CACurrentMediaTime())return YES;
+    if(sc && (sc.active || sc.isBeingPresented))return YES;
     if(b && (b.searchTextField.isFirstResponder || b.isFirstResponder))return YES;
     return NO;
 }
 - (void)restoreNativeBarVisibility {
+    if(self.detachedFromItem){
+        self.detachedFromItem=NO;
+        UINavigationItem *it=self.item;
+        UISearchController *held=self.heldController;
+        if(it && held && it.searchController!=held){
+            [UIView performWithoutAnimation:^{
+                it.searchController=held;
+                UINavigationBar *nb=self.navigation.navigationBar;
+                [nb setNeedsLayout];
+                [nb layoutIfNeeded];
+            }];
+        }
+    }
+    if(self.savedTable && self.savedTableHeader){
+        UITableView *tbl=self.savedTable;
+        UIView *hdr=self.savedTableHeader;
+        self.savedTable=nil;
+        self.savedTableHeader=nil;
+        if(tbl.tableHeaderView!=hdr){
+            [UIView performWithoutAnimation:^{
+                tbl.tableHeaderView=hdr;
+                [tbl setNeedsLayout];
+                [tbl layoutIfNeeded];
+            }];
+        }
+    }
     UISearchBar *b=self.bar;
     if(b && self.barSuppressed){
         self.barSuppressed=NO;
@@ -169,17 +201,44 @@ static BOOL dockRejectedGS(__unused UISearchBar *bar){
         if(b.alpha>0.01)b.alpha=0.0;
         if(b.userInteractionEnabled)b.userInteractionEnabled=NO;
     }];
+    UINavigationItem *it=self.item;
+    UISearchController *sc=self.controller;
+    if(it && sc && !self.detachedFromItem && it.searchController==sc){
+        self.heldController=sc;
+        self.detachedFromItem=YES;
+        [UIView performWithoutAnimation:^{
+            it.searchController=nil;
+            UINavigationBar *nb=self.navigation.navigationBar;
+            [nb setNeedsLayout];
+            [nb layoutIfNeeded];
+        }];
+    }else if(!sc && !self.savedTableHeader){
+        UITableView *tbl=(UITableView *)ancestorGS(b,UITableView.class);
+        if(tbl && tbl.tableHeaderView==b){
+            self.savedTable=tbl;
+            self.savedTableHeader=b;
+            [UIView performWithoutAnimation:^{
+                tbl.tableHeaderView=[[UIView alloc] initWithFrame:CGRectMake(0,0,0,0.01)];
+                [tbl setNeedsLayout];
+                [tbl layoutIfNeeded];
+            }];
+        }
+    }
 }
 - (void)activateSearchProxy {
     if(self.stopped)return;
     UISearchController *sc=self.controller;
     UISearchBar *b=self.bar;
     if(!b)return;
+    self.adjusting=YES;
+    self.activateGraceUntil=CACurrentMediaTime()+1.2;
     [self restoreNativeBarVisibility];
+    [self releaseInset];
     [UIView performWithoutAnimation:^{
         self.alpha=0.0;
         self.userInteractionEnabled=NO;
     }];
+    self.adjusting=NO;
     if(sc && !sc.active)sc.active=YES;
     if(b.searchTextField && !b.searchTextField.isFirstResponder){
         [b.searchTextField becomeFirstResponder];
@@ -218,9 +277,11 @@ static BOOL dockRejectedGS(__unused UISearchBar *bar){
 }
 - (void)stop {
     if(self.stopped)return;self.stopped=YES;self.adjusting=YES;
+    self.activateGraceUntil=0;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [self releaseInset];
     [self restoreNativeBarVisibility];
+    self.heldController=nil;
     UISearchBar *b=self.bar;
     if(b){
         GSUDockLink *link=objc_getAssociatedObject(b,&gsDockLink);
@@ -235,7 +296,10 @@ static BOOL dockRejectedGS(__unused UISearchBar *bar){
     if(self.stopped || self.adjusting)return;
     [self place];
 }
-- (void)editing:(__unused NSNotification *)note {[self place];}
+- (void)editing:(NSNotification *)note {
+    if([note.name isEqual:UITextFieldTextDidEndEditingNotification])self.activateGraceUntil=0;
+    [self place];
+}
 - (void)keyboard:(NSNotification *)note {
     if(self.stopped)return;
     if([note.name isEqual:UIKeyboardDidHideNotification]){
@@ -248,7 +312,8 @@ static BOOL dockRejectedGS(__unused UISearchBar *bar){
     if(self.stopped || self.adjusting)return;
     UISearchController *sc=self.controller;
     UISearchBar *b=self.bar;UIView *root=[self hostRoot];
-    if(!b || !root || !root.window || (self.item && self.item.searchController!=sc)){[self stop];return;}
+    BOOL scMismatch=self.item && self.item.searchController!=sc && !(self.detachedFromItem && self.item.searchController==nil);
+    if(!b || !root || !root.window || scMismatch){[self stop];return;}
     if(!gsCircuitCheckGS(self,&gsDockBreakerKey,120,1.0,@"dock"))return;
     self.adjusting=YES;
     [self syncPlaceholder];
