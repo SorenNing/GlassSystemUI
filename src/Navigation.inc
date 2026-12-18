@@ -168,10 +168,9 @@ static BOOL gsIsNavButtonScopeGS(UIView *v){
             if(disabledCtrl && [v isKindOfClass:UILabel.class])return NO;
             return inBtn || (cur==v);
         }
-        if([cur isKindOfClass:UIToolbar.class]){
-            UIToolbar *tb=(UIToolbar *)cur;
-            if(tb.window){
-                NSString *winCls=NSStringFromClass(tb.window.class);
+        if([cur isKindOfClass:UIToolbar.class] || [cur isKindOfClass:NSClassFromString(@"TabOverviewToolbar")]){
+            if(cur.window){
+                NSString *winCls=NSStringFromClass(cur.window.class);
                 if([winCls containsString:@"Keyboard"] || [winCls containsString:@"TextEffects"])return NO;
             }
             if(disabledCtrl && [v isKindOfClass:UILabel.class])return NO;

@@ -306,6 +306,38 @@ static void installLibraryGS(void){
     if(barReady && fieldReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
     if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installLibraryGS();});}];
 }
+static void hookSafariCapsuleTouchGS(Class capCls){
+    if(!capCls)return;
+    NSMutableSet *keys=objc_getAssociatedObject(capCls,&gsHooksKey);
+    if(!keys){keys=[NSMutableSet set];objc_setAssociatedObject(capCls,&gsHooksKey,keys,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    SEL hitSel=@selector(hitTest:withEvent:);
+    if(![keys containsObject:@"hitTest:withEvent:"]){
+        Method m=class_getInstanceMethod(capCls,hitSel);
+        if(m && method_getNumberOfArguments(m)==4){
+            [keys addObject:@"hitTest:withEvent:"];
+            IMP orig=method_getImplementation(m);
+            IMP next=imp_implementationWithBlock(^UIView *(UIView *selfV,CGPoint pt,UIEvent *ev){
+                UIView *hit=gsSafariHitTestGS(selfV,pt,ev);
+                if(hit)return hit;
+                return ((UIView *(*)(id,SEL,CGPoint,UIEvent *))orig)(selfV,hitSel,pt,ev);
+            });
+            class_replaceMethod(capCls,hitSel,next,method_getTypeEncoding(m));
+        }
+    }
+    SEL recSel=@selector(gestureRecognizer:shouldReceiveTouch:);
+    if(![keys containsObject:@"gestureRecognizer:shouldReceiveTouch:"]){
+        Method m=class_getInstanceMethod(capCls,recSel);
+        if(m && method_getNumberOfArguments(m)==4){
+            [keys addObject:@"gestureRecognizer:shouldReceiveTouch:"];
+            IMP orig=method_getImplementation(m);
+            IMP next=imp_implementationWithBlock(^BOOL(UIView *selfV,UIGestureRecognizer *rec,UITouch *touch){
+                if(gsSafariShouldIgnoreTouchGS(selfV,touch))return NO;
+                return ((BOOL(*)(id,SEL,id,id))orig)(selfV,recSel,rec,touch);
+            });
+            class_replaceMethod(capCls,recSel,next,method_getTypeEncoding(m));
+        }
+    }
+}
 static void installSafariGS(void){
     static BOOL capReady=NO,tabTbReady=NO;static id listener;
     if(capReady && tabTbReady)return;
@@ -313,6 +345,7 @@ static void installSafariGS(void){
     Class tabTbCls=NSClassFromString(@"TabOverviewToolbar");
     if(capCls && !capReady){
         capReady=YES;
+        hookSafariCapsuleTouchGS(capCls);
         afterLayoutGS(capCls,@selector(layoutSubviews),^(id v){gsSafariCapsuleLayoutGS(v);});
         afterLayoutGS(capCls,@selector(didMoveToWindow),^(id v){gsSafariCapsuleLayoutGS(v);});
         afterLayoutGS(capCls,@selector(safeAreaInsetsDidChange),^(id v){gsSafariCapsuleLayoutGS(v);});
@@ -344,7 +377,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.23 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.24 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));

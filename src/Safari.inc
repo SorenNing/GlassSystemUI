@@ -44,6 +44,7 @@ static NSHashTable<UIView *> *safariManagedGS(void){
 @property(nonatomic,weak) UIBarButtonItem *rightItem;
 @property(nonatomic,copy) NSArray<UIBarButtonItem *> *extraItems;
 @property(nonatomic,copy) NSArray<UIView *> *extraSources;
+@property(nonatomic,copy) NSString *menuSignature;
 @property(nonatomic) BOOL adjusting;
 @end
 
@@ -74,20 +75,54 @@ static UIControl *gsSafariFindControlGS(UIView *v,NSInteger depth){
     }
     return nil;
 }
-static void gsSafariTriggerActionGS(UIView *srcView,UIBarButtonItem *item){
-    if(item){
-        if([item respondsToSelector:@selector(primaryAction)] && item.primaryAction){
-            [item.primaryAction performWithSender:srcView ?: (id)item target:nil];
-            return;
-        }
-        if(item.target && item.action){
-            [UIApplication.sharedApplication sendAction:item.action to:item.target from:item forEvent:nil];
-            return;
-        }
+static UIView *gsSafariSelectedCapsuleViewGS(UIView *cv){
+    if(!cv || ![cv respondsToSelector:@selector(selectedItemIndex)] || ![cv respondsToSelector:@selector(viewForItemAtIndex:)])return nil;
+    unsigned long long count=[cv respondsToSelector:@selector(numberOfItems)]?((unsigned long long(*)(id,SEL))objc_msgSend)(cv,@selector(numberOfItems)):0;
+    long long idx=((long long(*)(id,SEL))objc_msgSend)(cv,@selector(selectedItemIndex));
+    if(idx<0 || (unsigned long long)idx>=count || idx>=1024)return nil;
+    return ((UIView *(*)(id,SEL,long long))objc_msgSend)(cv,@selector(viewForItemAtIndex:),idx);
+}
+static UIView *gsSafariHitTestGS(UIView *cv,CGPoint point,UIEvent *event){
+    if(!cv || !GSOn(@"Navigation"))return nil;
+    GSSafariCapsuleState *state=objc_getAssociatedObject(cv,&safariStateKey);
+    if(!state)return nil;
+    if(state.barHost && state.barHost.window && !state.barHost.hidden && state.barHost.alpha>0.1){
+        CGPoint p=[cv convertPoint:point toView:state.barHost];
+        UIView *hit=[state.barHost hitTest:p withEvent:event];
+        if(hit)return hit;
     }
+    UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
+    if(cap && cap.window && !cap.hidden && cap.alpha>0.1){
+        CGPoint cp=[cv convertPoint:point toView:cap];
+        UIView *hit=[cap hitTest:cp withEvent:event];
+        if(hit)return hit;
+    }
+    return nil;
+}
+static BOOL gsSafariShouldIgnoreTouchGS(UIView *cv,UITouch *touch){
+    if(!cv || !touch || !GSOn(@"Navigation"))return NO;
+    GSSafariCapsuleState *state=objc_getAssociatedObject(cv,&safariStateKey);
+    if(!state || !state.barHost || state.barHost.alpha<0.1)return NO;
+    return touch.view && [touch.view isDescendantOfView:state.barHost];
+}
+static void gsSafariTriggerActionGS(UIView *srcView,UIBarButtonItem *item){
     UIControl *ctrl=gsSafariFindControlGS(srcView,4);
     if(ctrl){
         [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+        return;
+    }
+    if(item){
+        if(item.target && item.action){
+            [UIApplication.sharedApplication sendAction:item.action to:item.target from:(id)item forEvent:nil];
+            return;
+        }
+        if([item respondsToSelector:@selector(primaryAction)] && item.primaryAction){
+            UIAction *pa=item.primaryAction;
+            if([pa respondsToSelector:@selector(performWithSender:target:)]){
+                ((void(*)(id,SEL,id,id))objc_msgSend)(pa,@selector(performWithSender:target:),srcView ?: (id)item,nil);
+            }
+            return;
+        }
     }
 }
 static BOOL gsSafariViewEnabledGS(UIView *v,UIBarButtonItem *item){
@@ -208,18 +243,14 @@ static void gsSafariRestoreCapsuleGS(UIView *cv,GSSafariCapsuleState *state){
         if(tb){tb.alpha=1.0;tb.userInteractionEnabled=YES;}
         if(state.barHost)state.barHost.alpha=0.0;
     }];
-    if([cv respondsToSelector:@selector(selectedItemIndex)] && [cv respondsToSelector:@selector(viewForItemAtIndex:)]){
-        long long idx=((long long(*)(id,SEL))objc_msgSend)(cv,@selector(selectedItemIndex));
-        if(idx>=0 && idx<1024){
-            UIView *cap=((UIView *(*)(id,SEL,long long))objc_msgSend)(cv,@selector(viewForItemAtIndex:),idx);
-            if(cap)gsSafariStyleCapsuleViewGS(cap,NO);
-        }
-    }
+    UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
+    if(cap)gsSafariStyleCapsuleViewGS(cap,NO);
 }
 static void gsSafariRebuildMenusGS(GSSafariCapsuleState *state){
     if(!state.rightButton)return;
     NSArray<NSString *> *fallbackTitles=@[@"前进",@"分享",@"书签",@"更多"];
     NSArray<NSString *> *fallbackIcons=@[@"chevron.forward",@"square.and.arrow.up",@"book",@"ellipsis.circle"];
+    NSMutableString *sig=[NSMutableString string];
     NSMutableArray<UIAction *> *actions=[NSMutableArray array];
     NSUInteger count=MAX(state.extraItems.count,state.extraSources.count);
     for(NSUInteger i=0;i<count;i++){
@@ -228,15 +259,19 @@ static void gsSafariRebuildMenusGS(GSSafariCapsuleState *state){
         NSString *title=item.title.length?item.title:(i<fallbackTitles.count?fallbackTitles[i]:@"操作");
         UIImage *img=item.image ?: (i<fallbackIcons.count?[UIImage systemImageNamed:fallbackIcons[i]]:nil);
         BOOL enabled=gsSafariViewEnabledGS(src,item);
+        [sig appendFormat:@"%@:%d|",title,enabled?1:0];
         UIAction *act=[UIAction actionWithTitle:title image:img identifier:nil handler:^(__unused UIAction *a){
             gsSafariTriggerActionGS(src,item);
         }];
         if(!enabled)act.attributes=UIMenuElementAttributesDisabled;
         [actions addObject:act];
     }
-    state.rightButton.menu=actions.count?[UIMenu menuWithTitle:@"" children:actions]:nil;
-    state.rightButton.showsMenuAsPrimaryAction=NO;
-    if(state.leftButton){
+    if(![sig isEqualToString:state.menuSignature ?: @""]){
+        state.menuSignature=[sig copy];
+        state.rightButton.menu=actions.count?[UIMenu menuWithTitle:@"" children:actions]:nil;
+        state.rightButton.showsMenuAsPrimaryAction=NO;
+    }
+    if(state.leftButton && state.leftButton.menu!=state.leftItem.menu){
         state.leftButton.menu=state.leftItem.menu;
         state.leftButton.showsMenuAsPrimaryAction=NO;
     }
@@ -265,11 +300,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     BOOL isTop=[cv respondsToSelector:@selector(_layoutStyleIsTop)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(_layoutStyleIsTop)):NO;
     double kbH=[cv respondsToSelector:@selector(_keyboardHeight)]?((double(*)(id,SEL))objc_msgSend)(cv,@selector(_keyboardHeight)):0.0;
     long long selState=[cv respondsToSelector:@selector(selectedItemState)]?((long long(*)(id,SEL))objc_msgSend)(cv,@selector(selectedItemState)):0;
-    UIView *cap=nil;
-    if([cv respondsToSelector:@selector(selectedItemIndex)] && [cv respondsToSelector:@selector(viewForItemAtIndex:)]){
-        long long idx=((long long(*)(id,SEL))objc_msgSend)(cv,@selector(selectedItemIndex));
-        if(idx>=0 && idx<1024)cap=((UIView *(*)(id,SEL,long long))objc_msgSend)(cv,@selector(viewForItemAtIndex:),idx);
-    }
+    UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
     BOOL focused=(kbH>10.0 || selState==2);
     if(!focused && cap){
         UIView *navBar=[cap respondsToSelector:@selector(contentView)]?((UIView *(*)(id,SEL))objc_msgSend)(cap,@selector(contentView)):nil;
@@ -325,9 +356,9 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         state.barHost=bh;
     }
     if(state.barHost.superview!=cv)[cv addSubview:state.barHost];
-    else [cv bringSubviewToFront:state.barHost];
-    state.barHost.frame=cv.bounds;
-    state.barHost.alpha=1.0;
+    else if(cv.subviews.lastObject!=state.barHost)[cv bringSubviewToFront:state.barHost];
+    if(!CGRectEqualToRect(state.barHost.frame,cv.bounds))state.barHost.frame=cv.bounds;
+    if(state.barHost.alpha<0.99)state.barHost.alpha=1.0;
 
     if(!state.leftButton){
         __weak GSSafariCapsuleState *weakSt=state;
@@ -369,8 +400,6 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         if(fabs(cur.origin.x-capF.origin.x)>0.5 || fabs(cur.origin.y-capF.origin.y)>0.5 ||
            fabs(cur.size.width-capF.size.width)>0.5 || fabs(cur.size.height-capF.size.height)>0.5){
             cap.frame=capF;
-            [cap setNeedsLayout];
-            [cap layoutIfNeeded];
         }
     }];
     state.adjusting=NO;
