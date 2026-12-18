@@ -544,7 +544,7 @@ static CGRect gsNavButtonPlatterRectGS(CGRect contentBox,CGRect barBoundsInTarge
     CGFloat minH=36.0;
     CGFloat h=MAX(minH,MIN(40.0,ceil(contentBox.size.height+12.0)));
     CGFloat w;
-    if(!hasLabel && contentBox.size.width<=contentBox.size.height+8.0){
+    if(!hasLabel && contentBox.size.width<=contentBox.size.height+14.0){
         w=h;
     }else{
         w=MAX(h,ceil(contentBox.size.width+22.0));

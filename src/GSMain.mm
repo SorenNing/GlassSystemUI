@@ -122,6 +122,7 @@ static BOOL gsIsPlatterViewGS(UIView *v){
 static void hookSearchAlphaLockGS(Class c);
 #include "Navigation.inc"
 #include "Search.inc"
+#include "Safari.inc"
 static char gsHooksKey;
 static BOOL claimHookGS(Class c,SEL sel,NSUInteger arguments){
     if(!c)return NO;
@@ -305,6 +306,26 @@ static void installLibraryGS(void){
     if(barReady && fieldReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
     if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installLibraryGS();});}];
 }
+static void installSafariGS(void){
+    static BOOL capReady=NO,tabTbReady=NO;static id listener;
+    if(capReady && tabTbReady)return;
+    Class capCls=NSClassFromString(@"SFCapsuleCollectionView");
+    Class tabTbCls=NSClassFromString(@"TabOverviewToolbar");
+    if(capCls && !capReady){
+        capReady=YES;
+        afterLayoutGS(capCls,@selector(layoutSubviews),^(id v){gsSafariCapsuleLayoutGS(v);});
+        afterLayoutGS(capCls,@selector(didMoveToWindow),^(id v){gsSafariCapsuleLayoutGS(v);});
+        afterLayoutGS(capCls,@selector(safeAreaInsetsDidChange),^(id v){gsSafariCapsuleLayoutGS(v);});
+    }
+    if(tabTbCls && !tabTbReady){
+        tabTbReady=YES;
+        hookTintLockGS(tabTbCls);
+        afterLayoutGS(tabTbCls,@selector(layoutSubviews),^(id v){gsSafariTabOverviewToolbarGS(v);});
+        afterLayoutGS(tabTbCls,@selector(didMoveToWindow),^(id v){gsSafariTabOverviewToolbarGS(v);});
+    }
+    if(capReady && tabTbReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
+    if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installSafariGS();});}];
+}
 static BOOL gsIsHardExcludedBundleGS(NSString *bid){
     if(!bid.length)return YES;
     if([@[@"com.tencent.xin",@"com.tencent.ning.xin",@"com.tencent.mqq",@"com.tencent.tim",@"com.unionpay.chsp"] containsObject:bid])return YES;
@@ -321,8 +342,9 @@ static void installGS(void){
             reloadGS();
             navSettingsChangedGS();
             gsSearchSettingsChangedGS();
+            gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.22 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.23 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
@@ -372,6 +394,7 @@ static void installGS(void){
         afterIdBoolGS(UIToolbar.class,@selector(setItems:animated:),^(id v){toolbarGS(v);scheduleDockForViewGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIToolbarContentView"),@selector(layoutSubviews),^(id v){toolbarGS(v);});
         if([bundle isEqual:@"com.apple.mobileslideshow"])installPhotoNavGS();
+        if([bundle isEqual:@"com.apple.mobilesafari"])installSafariGS();
         afterLayoutGS(UISearchBar.class,@selector(didMoveToWindow),^(id v){registerBarGS(v);});
         afterLayoutGS(UISearchBar.class,@selector(layoutSubviews),^(id v){registerBarGS(v);});
         afterLayoutGS(UINavigationController.class,@selector(viewDidLayoutSubviews),^(id n){scheduleDockGS(n);});
