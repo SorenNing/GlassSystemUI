@@ -312,7 +312,7 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         }
         if(existing.overrideUserInterfaceStyle!=desired)existing.overrideUserInterfaceStyle=desired;
     }
-    CGFloat transparency=library?38.0:25.0;
+    CGFloat transparency=25.0;
     UIView *glass=GSPlatterApply(field,field.bounds,radius,transparency,85.0,68.0,55.0);
     if(glass && glass.overrideUserInterfaceStyle!=desired){
         glass.overrideUserInterfaceStyle=desired;

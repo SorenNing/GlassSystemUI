@@ -101,7 +101,7 @@ def verify(deb, scheme):
     require(control.get('Architecture') == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), 'Wrong architecture')
     require(control.get('Name') == 'GlassSystemUI' and control.get('Package') == 'com.ning.glasssystemui', 'Wrong package identity')
     require(control.get('Author') == 'Ning' and control.get('Maintainer') == 'Ning', 'Wrong authorship')
-    require(control.get('Version') == '0.1.18', 'Wrong version')
+    require(control.get('Version') == '0.1.19', 'Wrong version')
     depends = 'mobilesubstrate, firmware (>= 17.0), preferenceloader' + (', roothide (>= 0.0.1)' if scheme == 'roothide' else '')
     require(control.get('Depends') == depends and int(control.get('Installed-Size', '0')) > 0, 'Wrong dependencies or size')
     prefix = 'var/jb/' if scheme == 'rootless' else ''
@@ -129,7 +129,10 @@ def verify(deb, scheme):
     require(len(items)==8 and {i['key']:i['default'] for i in items}=={'Enabled': True, 'Search': True, 'Floating': True, 'Library': True, 'Spotlight': True, 'Navigation': True, 'Diagnostics': False, 'Exclude': ''}, 'Wrong preferences')
     md5 = dict((k,v) for v,k in (line.split('  ', 1) for line in controls['md5sums'].decode().splitlines()))
     require(md5 == {k:hashlib.md5(v).hexdigest() for k,v in files.items()}, 'Payload hash mismatch')
-    require(plistlib.loads(files[base + '.plist']) == {'Filter': {'Bundles': ['com.apple.springboard', 'com.apple.UIKit']}}, 'Wrong process filter')
+    expected_filter = plistlib.loads((Path(__file__).resolve().parents[1] / 'src/Filter.plist').read_bytes())
+    pkg_filter = plistlib.loads(files[base + '.plist'])
+    bundles = pkg_filter.get('Filter', {}).get('Bundles', [])
+    require(pkg_filter == expected_filter and 'com.apple.UIKit' not in bundles and all(b.startswith('com.apple.') for b in bundles), 'Wrong process filter')
     require(modes[path] & 0o111, 'Dylib not executable')
     binary = files[path]
     for marker in (b'GSCreatePlatter', b'GSGlassPlatterView', b'GSUNavMaterial', b'GSUNavState', b'GSUNativeSearchState', b'GSUDockHost', b'GSUBreakerState', b'DiagnosticLogs', b'_UIBarBackground', b'PXCuratedLibraryOverlayButton', b'SBHSearchTextField', b'SPUIHeaderBlurView'):

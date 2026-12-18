@@ -303,14 +303,14 @@ static void installGS(void){
     static dispatch_once_t once;
     dispatch_once(&once,^{
         bundle=NSBundle.mainBundle.bundleIdentifier;
-        if(!bundle.length)return;
+        if(!bundle.length || ![bundle hasPrefix:@"com.apple."])return;
         reloadGS();static int token;
         notify_register_dispatch("com.ning.glasssystemui.changed",&token,dispatch_get_main_queue(),^(__unused int t){
             reloadGS();
             navSettingsChangedGS();
             gsSearchSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.18 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.19 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));

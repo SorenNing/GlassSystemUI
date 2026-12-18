@@ -19,7 +19,7 @@ public final class GSGlassPlatterView: UIView {
     private var animator: UIViewPropertyAnimator?
     private var fillStyle: UIUserInterfaceStyle?
     private var fillTransparency: CGFloat = -1
-    var useScrubbedBlur: Bool = false
+    var useScrubbedBlur: Bool = true
     var transparency: CGFloat = 25 {
         didSet { if transparency != oldValue { fillTransparency = -1; setNeedsLayout() } }
     }
