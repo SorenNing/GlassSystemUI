@@ -85,19 +85,10 @@ static UIView *gsSafariSelectedCapsuleViewGS(UIView *cv){
 static UIView *gsSafariHitTestGS(UIView *cv,CGPoint point,UIEvent *event){
     if(!cv || !GSOn(@"Navigation"))return nil;
     GSSafariCapsuleState *state=objc_getAssociatedObject(cv,&safariStateKey);
-    if(!state)return nil;
-    if(state.barHost && state.barHost.window && !state.barHost.hidden && state.barHost.alpha>0.1){
-        CGPoint p=[cv convertPoint:point toView:state.barHost];
-        UIView *hit=[state.barHost hitTest:p withEvent:event];
-        if(hit)return hit;
-    }
-    UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
-    if(cap && cap.window && !cap.hidden && cap.alpha>0.1){
-        CGPoint cp=[cv convertPoint:point toView:cap];
-        UIView *hit=[cap hitTest:cp withEvent:event];
-        if(hit)return hit;
-    }
-    return nil;
+    if(!state || !state.barHost || !state.barHost.window || state.barHost.hidden || state.barHost.alpha<=0.1)return nil;
+    CGPoint p=[cv convertPoint:point toView:state.barHost];
+    UIView *hit=[state.barHost hitTest:p withEvent:event];
+    return hit;
 }
 static BOOL gsSafariShouldIgnoreTouchGS(UIView *cv,UITouch *touch){
     if(!cv || !touch || !GSOn(@"Navigation"))return NO;
@@ -134,7 +125,7 @@ static BOOL gsSafariViewEnabledGS(UIView *v,UIBarButtonItem *item){
     return YES;
 }
 static void gsSafariCollectToolbarButtonsGS(UIToolbar *tb,NSMutableArray<UIView *> *outBtns){
-    if(!tb)return;
+    if(!tb || ![tb isKindOfClass:UIToolbar.class])return;
     UIView *content=nil;
     for(UIView *s in tb.subviews){
         if([s isKindOfClass:NSClassFromString(@"_UIToolbarContentView")]){content=s;break;}
@@ -161,11 +152,11 @@ static void gsSafariCollectToolbarButtonsGS(UIToolbar *tb,NSMutableArray<UIView 
     [outBtns addObjectsFromArray:raw];
 }
 static void gsSafariCollectToolbarItemsGS(UIToolbar *tb,NSMutableArray<UIBarButtonItem *> *outItems){
-    if(!tb)return;
-    NSArray<UIBarButtonItem *> *items=tb.items;
+    if(!tb || ![tb isKindOfClass:UIToolbar.class])return;
+    NSArray<UIBarButtonItem *> *items=[tb respondsToSelector:@selector(items)]?tb.items:nil;
     if(!items.count && [tb respondsToSelector:@selector(replacementToolbar)]){
         UIToolbar *rep=((UIToolbar *(*)(id,SEL))objc_msgSend)(tb,@selector(replacementToolbar));
-        items=rep.items;
+        if(rep && [rep respondsToSelector:@selector(items)])items=rep.items;
     }
     for(UIBarButtonItem *it in items){
         if([it respondsToSelector:@selector(isSystemItem)] && ((BOOL(*)(id,SEL))objc_msgSend)(it,@selector(isSystemItem))){
@@ -294,7 +285,11 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     }
     UIView *backdrop=gsSafariIvarGS(cv,"_toolbarBackdropView");
     UIView *sep=gsSafariIvarGS(cv,"_bottomSeparator");
-    UIToolbar *tb=[cv respondsToSelector:@selector(toolbar)]?((UIToolbar *(*)(id,SEL))objc_msgSend)(cv,@selector(toolbar)):nil;
+    UIView *tbView=[cv respondsToSelector:@selector(toolbar)]?((UIView *(*)(id,SEL))objc_msgSend)(cv,@selector(toolbar)):nil;
+    BOOL isUIToolbar=(tbView && [tbView isKindOfClass:UIToolbar.class]);
+    BOOL isTabOverviewTb=(tbView && [tbView isKindOfClass:NSClassFromString(@"TabOverviewToolbar")]);
+    UIToolbar *tb=isUIToolbar?(UIToolbar *)tbView:nil;
+    if(isTabOverviewTb)gsSafariTabOverviewToolbarGS(tbView);
     BOOL showingAlt=[cv respondsToSelector:@selector(isShowingAlternateToolbarContent)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(isShowingAlternateToolbarContent)):NO;
     BOOL isMin=[cv respondsToSelector:@selector(selectedItemIsMinimized)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(selectedItemIsMinimized)):NO;
     BOOL isTop=[cv respondsToSelector:@selector(_layoutStyleIsTop)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(_layoutStyleIsTop)):NO;
@@ -309,7 +304,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     }
     BOOL isPortraitPhone=(cv.bounds.size.width>=300.0 && cv.bounds.size.width<520.0 &&
                           cv.window.bounds.size.height>cv.window.bounds.size.width);
-    BOOL threePiece=(isPortraitPhone && !isTop && !showingAlt && !isMin && !focused && cap!=nil && tb!=nil && cv.bounds.size.height>=70.0);
+    BOOL threePiece=(isPortraitPhone && !isTop && !showingAlt && !isMin && !focused && cap!=nil && isUIToolbar && !isTabOverviewTb && cv.bounds.size.height>=70.0);
 
     // Always remove native white bottom backdrop when in portrait bottom Safari bar or TabOverview.
     [UIView performWithoutAnimation:^{
