@@ -88,7 +88,14 @@ static UIView *gsSafariHitTestGS(UIView *cv,CGPoint point,UIEvent *event){
     if(!state || !state.barHost || !state.barHost.window || state.barHost.hidden || state.barHost.alpha<=0.1)return nil;
     CGPoint p=[cv convertPoint:point toView:state.barHost];
     UIView *hit=[state.barHost hitTest:p withEvent:event];
-    return hit;
+    if(hit)return hit;
+    UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
+    if(cap && cap.window && !cap.hidden && cap.alpha>0.1){
+        CGPoint cp=[cv convertPoint:point toView:cap];
+        UIView *capHit=[cap hitTest:cp withEvent:event];
+        if(capHit)return capHit;
+    }
+    return nil;
 }
 static BOOL gsSafariShouldIgnoreTouchGS(UIView *cv,UITouch *touch){
     if(!cv || !touch || !GSOn(@"Navigation"))return NO;
