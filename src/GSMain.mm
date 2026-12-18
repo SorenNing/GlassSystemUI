@@ -146,6 +146,12 @@ static void afterBoolGS(Class c,SEL sel,void (^action)(id)){
     IMP next=imp_implementationWithBlock(^(id view,BOOL value){((void(*)(id,SEL,BOOL))orig)(view,sel,value);action(view);});
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
+static void afterBoolBoolGS(Class c,SEL sel,void (^action)(id)){
+    if(!claimHookGS(c,sel,4))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(id view,BOOL first,BOOL second){((void(*)(id,SEL,BOOL,BOOL))orig)(view,sel,first,second);action(view);});
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
 static void afterIdGS(Class c,SEL sel,void (^action)(id,id)){
     if(!claimHookGS(c,sel,3))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
@@ -316,7 +322,7 @@ static void installGS(void){
             navSettingsChangedGS();
             gsSearchSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.20 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.21 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
@@ -353,6 +359,13 @@ static void installGS(void){
         afterIdGS(NSClassFromString(@"_UIButtonBarButton"),@selector(willMoveToSuperview:),^(id v,id s){navButtonWillMoveGS(v,s);});
         afterBoolGS(NSClassFromString(@"_UIButtonBarButton"),@selector(setHidden:),^(id v){navButtonStateChangedGS(v);});
         afterFloatGS(NSClassFromString(@"_UIButtonBarButton"),@selector(setAlpha:),^(id v){navButtonStateChangedGS(v);});
+        afterBoolGS(NSClassFromString(@"_UIButtonBarButton"),@selector(setEnabled:),^(id v){navButtonStateChangedGS(v);});
+        afterLayoutGS(UIToolbar.class,@selector(didMoveToWindow),^(id v){toolbarGS(v);scheduleDockForViewGS(v);});
+        afterLayoutGS(UIToolbar.class,@selector(layoutSubviews),^(id v){toolbarGS(v);scheduleDockForViewGS(v);});
+        afterBoolGS(UIToolbar.class,@selector(setHidden:),^(id v){toolbarGS(v);scheduleDockForViewGS(v);});
+        afterFloatGS(UIToolbar.class,@selector(setAlpha:),^(id v){toolbarGS(v);scheduleDockForViewGS(v);});
+        afterIdBoolGS(UIToolbar.class,@selector(setItems:animated:),^(id v){toolbarGS(v);scheduleDockForViewGS(v);});
+        afterLayoutGS(NSClassFromString(@"_UIToolbarContentView"),@selector(layoutSubviews),^(id v){toolbarGS(v);});
         if([bundle isEqual:@"com.apple.mobileslideshow"])installPhotoNavGS();
         afterLayoutGS(UISearchBar.class,@selector(didMoveToWindow),^(id v){registerBarGS(v);});
         afterLayoutGS(UISearchBar.class,@selector(layoutSubviews),^(id v){registerBarGS(v);});
@@ -360,6 +373,11 @@ static void installGS(void){
         afterBoolGS(UINavigationController.class,@selector(viewWillAppear:),^(id n){scheduleDockGS(n);});
         afterBoolGS(UINavigationController.class,@selector(viewDidAppear:),^(id n){scheduleDockGS(n);});
         afterIdBoolGS(UINavigationController.class,@selector(pushViewController:animated:),^(id n){scheduleDockGS(n);});
+        afterBoolGS(UINavigationController.class,@selector(setToolbarHidden:),^(id n){scheduleDockGS(n);});
+        afterBoolBoolGS(UINavigationController.class,@selector(setToolbarHidden:animated:),^(id n){scheduleDockGS(n);});
+        afterBoolBoolGS(UIViewController.class,@selector(setEditing:animated:),^(id vc){scheduleDockForVCGS(vc);});
+        afterBoolBoolGS(UITableView.class,@selector(setEditing:animated:),^(id v){scheduleDockForViewGS(v);});
+        afterBoolBoolGS(UICollectionView.class,@selector(setEditing:animated:),^(id v){scheduleDockForViewGS(v);});
         afterLayoutGS(UISearchController.class,@selector(viewDidLayoutSubviews),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(setActive:),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(viewDidAppear:),^(id sc){searchControllerGS(sc);});

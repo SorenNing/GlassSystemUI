@@ -88,6 +88,38 @@ static BOOL gsDeduplicateDockHostsOnWindowGS(GSUDockHost *current,UIWindow *w){
 static BOOL dockRejectedGS(__unused UISearchBar *bar){
     return NO;
 }
+static BOOL gsDockScrollViewEditingGS(UIView *v,NSInteger depth){
+    if(!v || depth<=0 || v.hidden || v.alpha<0.02)return NO;
+    if([v isKindOfClass:UITableView.class] && ((UITableView *)v).isEditing)return YES;
+    if([v isKindOfClass:UICollectionView.class] && ((UICollectionView *)v).isEditing)return YES;
+    for(UIView *c in v.subviews){
+        if(gsDockScrollViewEditingGS(c,depth-1))return YES;
+    }
+    return NO;
+}
+static BOOL gsDockVCEditingGS(UIViewController *vc,NSInteger depth){
+    if(!vc || depth<=0)return NO;
+    if(vc.isEditing)return YES;
+    for(UIViewController *child in vc.childViewControllers){
+        if(child.isViewLoaded && child.view.window && gsDockVCEditingGS(child,depth-1))return YES;
+    }
+    return NO;
+}
+static void gsDockCollectToolbarsGS(UIView *v,UIWindow *w,UIView *root,NSInteger depth,CGRect *bottomRect,CGFloat *uncovered){
+    if(!v || depth<=0 || v.hidden || v.alpha<=0.02)return;
+    if([v isKindOfClass:UIToolbar.class]){
+        if(v.window==w && v.bounds.size.width>=160.0 && v.bounds.size.height>=28.0){
+            CGRect tr=[v convertRect:v.bounds toView:root];
+            if(gsSearchFiniteGS(tr) && CGRectGetMinY(tr)>CGRectGetMidY(root.bounds) && CGRectIntersectsRect(tr,root.bounds)){
+                if(CGRectIsEmpty(*bottomRect) || CGRectGetMinY(tr)<CGRectGetMinY(*bottomRect))*bottomRect=tr;
+                *uncovered=MIN(*uncovered,CGRectGetMinY(tr));
+            }
+        }
+        return;
+    }
+    if([v isKindOfClass:UIScrollView.class])return;
+    for(UIView *c in v.subviews)gsDockCollectToolbarsGS(c,w,root,depth-1,bottomRect,uncovered);
+}
 @implementation GSUDockHost
 - (instancetype)initWithFrame:(CGRect)frame {
     if((self=[super initWithFrame:frame])){
@@ -329,6 +361,18 @@ static BOOL dockRejectedGS(__unused UISearchBar *bar){
         self.adjusting=NO;
         return;
     }
+    UIViewController *ownVC=self.owner;
+    BOOL editing=gsDockVCEditingGS(ownVC,4) || self.navigation.isEditing || (ownVC.isViewLoaded && gsDockScrollViewEditingGS(ownVC.view,4));
+    if(editing){
+        [self suppressNativeBarVisibility];
+        [self releaseInset];
+        [UIView performWithoutAnimation:^{
+            if(self.alpha>0.01)self.alpha=0.0;
+            if(self.userInteractionEnabled)self.userInteractionEnabled=NO;
+        }];
+        self.adjusting=NO;
+        return;
+    }
     UIWindow *w=root.window;
     CGRect safe=[w convertRect:UIEdgeInsetsInsetRect(w.bounds,w.safeAreaInsets) toView:root];
     safe=CGRectIntersection(safe,root.bounds);
@@ -340,6 +384,18 @@ static BOOL dockRejectedGS(__unused UISearchBar *bar){
         if(CGRectGetMinY(tr)>CGRectGetMidY(root.bounds) && CGRectIntersectsRect(tr,root.bounds)){
             tabRect=tr;uncovered=MIN(uncovered,CGRectGetMinY(tr));
         }
+    }
+    UIToolbar *navTB=(self.navigation && !self.navigation.toolbarHidden)?self.navigation.toolbar:nil;
+    if(navTB && navTB.window==w && !navTB.hidden && navTB.alpha>.02){
+        CGRect tr=[navTB convertRect:navTB.bounds toView:root];
+        if(gsSearchFiniteGS(tr) && CGRectGetMinY(tr)>CGRectGetMidY(root.bounds) && CGRectIntersectsRect(tr,root.bounds)){
+            if(CGRectIsEmpty(tabRect) || CGRectGetMinY(tr)<CGRectGetMinY(tabRect))tabRect=tr;
+            uncovered=MIN(uncovered,CGRectGetMinY(tr));
+        }
+    }
+    gsDockCollectToolbarsGS(root,w,root,6,&tabRect,&uncovered);
+    if(ownVC.isViewLoaded && ownVC.view!=root){
+        gsDockCollectToolbarsGS(ownVC.view,w,root,5,&tabRect,&uncovered);
     }
     CGRect kbRect=CGRectZero;
     CGRect kb=root.keyboardLayoutGuide.layoutFrame;

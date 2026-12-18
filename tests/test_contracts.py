@@ -41,6 +41,10 @@ for marker in [
     'com.unionpay.chsp',
     'detachedFromItem',
     'heldController',
+    'gsDockVCEditingGS',
+    'gsDockCollectToolbarsGS',
+    'toolbarGS',
+    'ensureToolbarPillsHostGS',
     'dispatch_once',
     'UIAccessibilityIsReduceTransparencyEnabled',
 ]:

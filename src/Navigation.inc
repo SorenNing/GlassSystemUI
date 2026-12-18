@@ -13,6 +13,7 @@
 @class GSUNavMaterial;
 @class GSUNavState;
 static void navGS(UIView *view);
+static void toolbarGS(UIView *view);
 static void navTransitionKickGS(UIView *view);
 static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview);
 static void navButtonStateChangedGS(UIView *btn);
@@ -114,7 +115,10 @@ static NSHashTable<UIView *> *navManagedGS(void){
     return owners;
 }
 static void navSettingsChangedGS(void){
-    for(UIView *owner in navManagedGS().allObjects)navGS(owner);
+    for(UIView *owner in navManagedGS().allObjects){
+        if([owner isKindOfClass:UIToolbar.class])toolbarGS(owner);
+        else navGS(owner);
+    }
 }
 static BOOL navRectGS(CGRect r){
     return !CGRectIsNull(r) && !CGRectIsInfinite(r) && !CGRectIsEmpty(r) &&
@@ -214,6 +218,13 @@ static void restoreNavGS(UIView *owner){
     [state.buttons removeAllObjects];
     if(state.pillsHost){[state.pillsHost removeFromSuperview];state.pillsHost=nil;}
     if(state.barBgHost){GSPlatterRemove(state.barBgHost);state.barBgHost=nil;}
+    if([owner isKindOfClass:UIToolbar.class]){
+        for(UIView *sub in owner.subviews){
+            if([sub isKindOfClass:NSClassFromString(@"_UIBarBackground")] && sub.alpha<0.99){
+                [UIView performWithoutAnimation:^{sub.alpha=1.0;}];
+            }
+        }
+    }
     if([owner isKindOfClass:UINavigationBar.class])gsNavRestoreLabelColorGS(owner,1);
     objc_setAssociatedObject(owner,&navStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -735,16 +746,20 @@ static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview){
 static void navButtonStateChangedGS(UIView *btn){
     if(!btn || !GSOn(@"Navigation"))return;
     UINavigationBar *bar=(UINavigationBar *)ancestorGS(btn,UINavigationBar.class);
-    if(!bar || !bar.window)return;
-    GSUNavState *state=objc_getAssociatedObject(bar,&navStateKey);
-    if(!state || !state.pillsHost)return;
-    for(GSUNavButtonPlatter *b in state.buttons){
-        if(b.button==btn && b.inBarHost){
-            BOOL anyAnim=updateNavButtonPillLiveGS(b,bar,state.pillsHost,state,navBarInTransitionGS(bar));
-            if(anyAnim || navBarInTransitionGS(bar))startNavDisplayLinkGS(bar,state,0.45);
-            return;
+    if(bar && bar.window){
+        GSUNavState *state=objc_getAssociatedObject(bar,&navStateKey);
+        if(!state || !state.pillsHost)return;
+        for(GSUNavButtonPlatter *b in state.buttons){
+            if(b.button==btn && b.inBarHost){
+                BOOL anyAnim=updateNavButtonPillLiveGS(b,bar,state.pillsHost,state,navBarInTransitionGS(bar));
+                if(anyAnim || navBarInTransitionGS(bar))startNavDisplayLinkGS(bar,state,0.45);
+                return;
+            }
         }
+        return;
     }
+    UIToolbar *tb=(UIToolbar *)ancestorGS(btn,UIToolbar.class);
+    if(tb && tb.window)toolbarGS(tb);
 }
 static void renderPhotoNavGS(UIView *button){
     if(![button isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")])return;
@@ -813,10 +828,191 @@ static void navGS(UIView *view){
         renderNavGS(bar,view==bar?nil:view);
         return;
     }
+    UIToolbar *tb=(UIToolbar *)ancestorGS(view,UIToolbar.class);
+    if(tb){
+        toolbarGS(tb);
+        return;
+    }
     UIView *photo=ancestorGS(view,NSClassFromString(@"PXCuratedLibraryOverlayButton"));
     if(photo){
         NSHashTable<UIView *> *owners=navManagedGS();
         if(![owners containsObject:photo])[owners addObject:photo];
         renderPhotoNavGS(photo);
     }
+}
+static BOOL gsIsEligibleToolbarGS(UIToolbar *tb){
+    if(!tb || !tb.window || tb.hidden || tb.alpha<0.02)return NO;
+    NSString *winCls=NSStringFromClass(tb.window.class);
+    if([winCls containsString:@"Keyboard"] || [winCls containsString:@"TextEffects"])return NO;
+    if(!navRectGS(tb.bounds) || tb.bounds.size.width<180.0 || tb.bounds.size.height<32.0)return NO;
+    CGRect inWin=[tb convertRect:tb.bounds toView:tb.window];
+    if(!navRectGS(inWin) || CGRectGetMidY(inWin)<CGRectGetMidY(tb.window.bounds))return NO;
+    return YES;
+}
+static GSUNavPillsHost *ensureToolbarPillsHostGS(UIToolbar *tb,GSUNavState *state){
+    if(!tb || !state)return nil;
+    GSUNavPillsHost *host=state.pillsHost;
+    if(!host){
+        host=[[GSUNavPillsHost alloc] initWithFrame:tb.bounds];
+        host.backgroundColor=UIColor.clearColor;
+        host.userInteractionEnabled=NO;
+        host.clipsToBounds=NO;
+        host.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        state.pillsHost=host;
+    }
+    UIView *barBg=nil,*contentView=nil;
+    for(UIView *sub in tb.subviews){
+        if(!barBg && [sub isKindOfClass:NSClassFromString(@"_UIBarBackground")])barBg=sub;
+        if(!contentView && [sub isKindOfClass:NSClassFromString(@"_UIToolbarContentView")])contentView=sub;
+    }
+    [UIView performWithoutAnimation:^{
+        if(!CGRectEqualToRect(host.frame,tb.bounds))host.frame=tb.bounds;
+        if(host.superview!=tb){
+            [host removeFromSuperview];
+            if(contentView)[tb insertSubview:host belowSubview:contentView];
+            else if(barBg)[tb insertSubview:host aboveSubview:barBg];
+            else [tb insertSubview:host atIndex:0];
+        }else{
+            NSUInteger hIdx=[tb.subviews indexOfObjectIdenticalTo:host];
+            NSUInteger bgIdx=barBg?[tb.subviews indexOfObjectIdenticalTo:barBg]:NSNotFound;
+            NSUInteger cvIdx=contentView?[tb.subviews indexOfObjectIdenticalTo:contentView]:NSNotFound;
+            if(cvIdx!=NSNotFound && hIdx>cvIdx){
+                [tb insertSubview:host belowSubview:contentView];
+            }else if(bgIdx!=NSNotFound && hIdx<bgIdx){
+                [tb insertSubview:host aboveSubview:barBg];
+            }
+        }
+    }];
+    return host;
+}
+static BOOL gsToolbarButtonEnabledGS(UIView *btn,NSInteger depth){
+    if(!btn || depth<=0)return YES;
+    if([btn isKindOfClass:UIControl.class] && !((UIControl *)btn).enabled)return NO;
+    for(UIView *c in btn.subviews){
+        if([c isKindOfClass:UIControl.class] && !((UIControl *)c).enabled)return NO;
+    }
+    return YES;
+}
+static BOOL gsToolbarButtonHasImageGS(UIView *v,NSInteger depth){
+    if(!v || depth<=0 || v.hidden || gsIsPlatterViewGS(v))return NO;
+    if([v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image)return YES;
+    for(UIView *c in v.subviews)if(gsToolbarButtonHasImageGS(c,depth-1))return YES;
+    return NO;
+}
+static BOOL gsIsInteractiveToolbarButtonGS(UIView *btn){
+    if(!btn || btn.hidden || btn.alpha<0.02)return NO;
+    if(gsToolbarButtonHasImageGS(btn,5))return YES;
+    if(!btn.userInteractionEnabled)return NO;
+    if([btn isKindOfClass:UIControl.class])return YES;
+    for(UIView *c in btn.subviews){
+        if([c isKindOfClass:UIControl.class] && c.userInteractionEnabled)return YES;
+    }
+    return NO;
+}
+static void updateToolbarButtonPillGS(GSUNavButtonPlatter *entry,UIToolbar *tb,GSUNavPillsHost *pillsHost,GSUNavState *state){
+    UIView *btn=entry.button;
+    if(!btn || !btn.window || ![btn isDescendantOfView:tb]){
+        if(entry.pill){[entry.pill removeFromSuperview];entry.pill=nil;}
+        return;
+    }
+    CGFloat btnChainAlpha=gsNavChainOpacityGS(btn,tb,NO);
+    if(btnChainAlpha<0.02 || !navRectGS(btn.bounds) || btn.bounds.size.width<8 || btn.bounds.size.height<8){
+        if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+        return;
+    }
+    CGRect boxInHost=CGRectZero;BOOL hasLabel=NO,hasNativeBg=NO,anyAnim=NO;CGFloat maxContentAlpha=0.0;
+    gsNavContentInHostGS(btn,tb,pillsHost,6,NO,&boxInHost,&hasLabel,&hasNativeBg,&maxContentAlpha,&anyAnim);
+    CGFloat effAlpha=MIN(btnChainAlpha,maxContentAlpha);
+    if(!gsToolbarButtonEnabledGS(btn,3))effAlpha*=0.45;
+    if(effAlpha<0.04 || CGRectIsEmpty(boxInHost)){
+        if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+        return;
+    }
+    if(hasNativeBg)suppressNavVevGS(btn,tb,state,6);
+    CGRect frameInHost=gsNavButtonPlatterRectGS(boxInHost,pillsHost.bounds,hasLabel);
+    CGRect btnInHost=[btn convertRect:btn.bounds toView:pillsHost];
+    if(navRectGS(btnInHost) && btnInHost.size.width>=28.0){
+        CGFloat maxW=MAX(36.0,btnInHost.size.width+6.0);
+        if(frameInHost.size.width>maxW){
+            CGFloat cx=CGRectGetMidX(frameInHost);
+            frameInHost.size.width=maxW;
+            frameInHost.origin.x=round(cx-maxW*0.5);
+        }
+    }
+    if(!navRectGS(frameInHost) || frameInHost.size.width<16 || frameInHost.size.height<16){
+        if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+        return;
+    }
+    CGFloat radius=MIN(frameInHost.size.width,frameInHost.size.height)*0.5;
+    if(!entry.pill){
+        UIView *glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
+        glass.userInteractionEnabled=NO;
+        entry.pill=glass;
+    }
+    UIView *pill=entry.pill;
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if(pill.superview!=pillsHost){
+            [pill removeFromSuperview];
+            [pillsHost addSubview:pill];
+        }
+        if(!CGRectEqualToRect(pill.frame,frameInHost))pill.frame=frameInHost;
+        if(fabs(pill.alpha-effAlpha)>0.01)pill.alpha=effAlpha;
+        GSConfigurePlatter((__bridge void *)pill,radius,24.0,85.0,68.0,55.0);
+        [CATransaction commit];
+    }];
+}
+static void scanToolbarButtonsGS(UIView *view,UIToolbar *tb,GSUNavPillsHost *pillsHost,GSUNavState *state,NSInteger depth){
+    if(!view || depth<=0 || view.hidden || gsIsPlatterViewGS(view) || [view isKindOfClass:GSUNavPillsHost.class])return;
+    if([view isKindOfClass:NSClassFromString(@"_UIBarBackground")] || [view isKindOfClass:UISearchBar.class] || [view isKindOfClass:UISegmentedControl.class])return;
+    if([view isKindOfClass:NSClassFromString(@"_UIButtonBarButton")] ||
+       ([view isKindOfClass:UIButton.class] && [view.superview isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")])){
+        if(gsIsInteractiveToolbarButtonGS(view)){
+            GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,NO,YES);
+            GSPlatterRemove(view);
+            updateToolbarButtonPillGS(entry,tb,pillsHost,state);
+        }
+        return;
+    }
+    for(UIView *child in view.subviews)scanToolbarButtonsGS(child,tb,pillsHost,state,depth-1);
+}
+static void pruneStaleToolbarPillsGS(UIToolbar *tb,GSUNavState *state){
+    NSMutableIndexSet *dead=[NSMutableIndexSet indexSet];
+    [state.buttons enumerateObjectsUsingBlock:^(GSUNavButtonPlatter *b,NSUInteger idx,__unused BOOL *stop){
+        if(!b.inBarHost)return;
+        UIView *btn=b.button;
+        if(!btn || !btn.window || ![btn isDescendantOfView:tb]){
+            if(b.pill){[b.pill removeFromSuperview];b.pill=nil;}
+            [dead addIndex:idx];
+        }else if(btn.hidden || btn.alpha<0.01){
+            if(b.pill && b.pill.alpha>0.0)[UIView performWithoutAnimation:^{b.pill.alpha=0.0;}];
+        }
+    }];
+    if(dead.count)[state.buttons removeObjectsAtIndexes:dead];
+}
+static void toolbarGS(UIView *view){
+    if(!view)return;
+    UIToolbar *tb=(UIToolbar *)ancestorGS(view,UIToolbar.class);
+    if(!tb)return;
+    if(!GSOn(@"Navigation")){restoreNavGS(tb);return;}
+    if(!gsIsEligibleToolbarGS(tb))return;
+    if(!gsCircuitCheckGS(tb,&navBreakerKey,240,1.0,@"toolbar"))return;
+    NSHashTable<UIView *> *owners=navManagedGS();
+    if(![owners containsObject:tb])[owners addObject:tb];
+    GSUNavState *state=ensureNavStateGS(tb);
+    // Plan A: floating independent glass buttons — hide full-width native toolbar background bar.
+    for(UIView *sub in tb.subviews){
+        if([sub isKindOfClass:NSClassFromString(@"_UIBarBackground")] && sub.alpha>0.01){
+            [UIView performWithoutAnimation:^{sub.alpha=0.0;}];
+        }
+    }
+    GSUNavPillsHost *pillsHost=ensureToolbarPillsHostGS(tb,state);
+    if(!pillsHost)return;
+    for(UIView *branch in tb.subviews){
+        if([branch isKindOfClass:NSClassFromString(@"_UIToolbarContentView")]){
+            scanToolbarButtonsGS(branch,tb,pillsHost,state,6);
+        }
+    }
+    pruneStaleToolbarPillsGS(tb,state);
 }

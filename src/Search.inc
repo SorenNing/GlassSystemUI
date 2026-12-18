@@ -116,3 +116,23 @@ static void registerBarGS(UISearchBar *bar){
 static void searchControllerGS(UISearchController *sc){
     GSUDockHost *g=dockHostGS(sc.searchBar);if(g && !g.adjusting){[g place];[g refresh];}
 }
+static void scheduleDockForViewGS(UIView *v){
+    if(!v || !v.window || !GSOn(@"Search") || !GSOn(@"Floating"))return;
+    NSInteger budget=18;
+    for(UIResponder *r=v;r && budget-->0;r=r.nextResponder){
+        if([r isKindOfClass:UINavigationController.class]){
+            scheduleDockGS((UINavigationController *)r);
+            return;
+        }
+        if([r isKindOfClass:UIViewController.class]){
+            UINavigationController *nav=((UIViewController *)r).navigationController;
+            if(nav){scheduleDockGS(nav);return;}
+        }
+        if([r isKindOfClass:UIWindow.class])break;
+    }
+}
+static void scheduleDockForVCGS(UIViewController *vc){
+    if(!vc || !GSOn(@"Search") || !GSOn(@"Floating"))return;
+    UINavigationController *nav=[vc isKindOfClass:UINavigationController.class]?(UINavigationController *)vc:vc.navigationController;
+    if(nav)scheduleDockGS(nav);
+}
