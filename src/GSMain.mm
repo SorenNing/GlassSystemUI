@@ -303,7 +303,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.14 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.15 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));

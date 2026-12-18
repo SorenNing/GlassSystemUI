@@ -66,6 +66,32 @@ public final class GSGlassPlatterView: UIView {
         setup()
     }
 
+    deinit {
+        GSGlassPlatterView.stopAnimator(animator)
+        animator = nil
+    }
+
+    private static func stopAnimator(_ animator: UIViewPropertyAnimator?) {
+        guard let a = animator else { return }
+        let cleanup = {
+            switch a.state {
+            case .active:
+                a.stopAnimation(true)
+            case .stopped:
+                a.finishAnimation(at: .current)
+            case .inactive:
+                break
+            @unknown default:
+                break
+            }
+        }
+        if Thread.isMainThread {
+            cleanup()
+        } else {
+            DispatchQueue.main.async(execute: cleanup)
+        }
+    }
+
     private func setup() {
         backgroundColor = .clear
         isOpaque = false
@@ -138,7 +164,7 @@ public final class GSGlassPlatterView: UIView {
             fillStyle = style
             fillTransparency = clamped
             UIView.performWithoutAnimation {
-                animator?.stopAnimation(true)
+                GSGlassPlatterView.stopAnimator(animator)
                 animator = nil
                 platter.alpha = 1
                 let material: UIBlurEffect.Style = style == .dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
