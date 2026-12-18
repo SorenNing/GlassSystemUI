@@ -120,13 +120,6 @@ static BOOL navRectGS(CGRect r){
     return !CGRectIsNull(r) && !CGRectIsInfinite(r) && !CGRectIsEmpty(r) &&
         isfinite(r.origin.x) && isfinite(r.origin.y) && isfinite(r.size.width) && isfinite(r.size.height);
 }
-static BOOL shareBranch(UIView *v){
-    for(UIResponder *r=v;r;r=r.nextResponder){
-        if([r isKindOfClass:UIActivityViewController.class] || [r isKindOfClass:NSClassFromString(@"UIActivityContentViewController")])return YES;
-        if([r isKindOfClass:UIWindow.class])break;
-    }
-    return NO;
-}
 static UINavigationController *navControllerForBarGS(UINavigationBar *bar){
     NSInteger budget=12;
     for(UIResponder *r=bar;r && budget-->0;r=r.nextResponder){
@@ -163,7 +156,6 @@ static BOOL gsIsNavButtonScopeGS(UIView *v){
             inBtn=YES;
         }
         if([cur isKindOfClass:UINavigationBar.class]){
-            if(shareBranch(cur))return NO;
             return inBtn || (cur==v);
         }
     }
@@ -295,7 +287,7 @@ static UINavigationBar *navBarForBgVevGS(UIView *vev){
         if(gsIsPlatterViewGS(p) || [p isKindOfClass:GSUNavPillsHost.class])return nil;
         if([p isKindOfClass:NSClassFromString(@"_UIBarBackground")])foundBg=YES;
         if(foundBg && [p isKindOfClass:UINavigationBar.class]){
-            return shareBranch(p)?nil:(UINavigationBar *)p;
+            return (UINavigationBar *)p;
         }
     }
     return nil;
@@ -720,7 +712,7 @@ static void syncNavTransitionFrameGS(GSUNavState *state){
 static void navTransitionKickGS(UIView *view){
     if(!view || !GSOn(@"Navigation"))return;
     UINavigationBar *bar=(UINavigationBar *)ancestorGS(view,UINavigationBar.class);
-    if(!bar || !bar.window || shareBranch(bar))return;
+    if(!bar || !bar.window)return;
     GSUNavState *state=ensureNavStateGS(bar);
     startNavDisplayLinkGS(bar,state,0.55);
 }
@@ -743,7 +735,7 @@ static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview){
 static void navButtonStateChangedGS(UIView *btn){
     if(!btn || !GSOn(@"Navigation"))return;
     UINavigationBar *bar=(UINavigationBar *)ancestorGS(btn,UINavigationBar.class);
-    if(!bar || !bar.window || shareBranch(bar))return;
+    if(!bar || !bar.window)return;
     GSUNavState *state=objc_getAssociatedObject(bar,&navStateKey);
     if(!state || !state.pillsHost)return;
     for(GSUNavButtonPlatter *b in state.buttons){
@@ -780,7 +772,7 @@ static void renderPhotoNavGS(UIView *button){
 }
 static void renderNavGS(UINavigationBar *bar,UIView *trigger){
     if(!bar)return;
-    if(!GSOn(@"Navigation") || shareBranch(bar)){restoreNavGS(bar);return;}
+    if(!GSOn(@"Navigation")){restoreNavGS(bar);return;}
     if(!bar.window)return;
     // Never tear down on circuit-break; only pause redundant writes briefly.
     if(!gsCircuitCheckGS(bar,&navBreakerKey,240,1.0,@"nav"))return;

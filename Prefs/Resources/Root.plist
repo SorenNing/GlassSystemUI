@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>GlassSystemUI</string>
 			<key>footerText</key>
-			<string>导航与搜索直接替换系统原生材质实例并带高频重入熔断；分享面板保留悬浮玻璃卡片与横排快捷操作。</string>
+			<string>导航与搜索直接替换系统原生材质实例并带高频重入熔断。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -97,38 +97,6 @@
 			<string>Navigation</string>
 			<key>label</key>
 			<string>导航原生材质替换</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>分享</string>
-			<key>footerText</key>
-			<string>启用悬浮玻璃卡片、中心缩放转场与本地横排快捷操作；保留原生标题、关闭按钮与远程分享列表。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>key</key>
-			<string>Share</string>
-			<key>label</key>
-			<string>分享面板原生材质替换</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>key</key>
-			<string>Layout</string>
-			<key>label</key>
-			<string>分享卡片悬浮与横排操作</string>
 			<key>defaults</key>
 			<string>com.ning.glasssystemui</string>
 			<key>default</key>

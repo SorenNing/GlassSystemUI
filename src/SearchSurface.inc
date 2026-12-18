@@ -4,9 +4,13 @@
 @class GSUNativeSearchState;
 static char fieldKey,gsLibraryKey,gsDockSource,gsSearchBreakerKey,gsSearchSuppressedKey;
 static BOOL gSearchRestoringAlpha=NO;
+static BOOL gsSearchKindGS(id obj,NSString *name);
 static void GSField(UITextField *field);
 static BOOL gsIsSearchSuppressedGS(UIView *v){
-    return v && !gSearchRestoringAlpha && objc_getAssociatedObject(v,&gsSearchSuppressedKey)!=nil;
+    if(!v || gSearchRestoringAlpha)return NO;
+    if(objc_getAssociatedObject(v,&gsSearchSuppressedKey)!=nil)return YES;
+    if(GSOn(@"Search") && GSOn(@"Spotlight") && gsSearchKindGS(v,@"SPUIHeaderBlurView"))return YES;
+    return NO;
 }
 static void gsSearchReleaseViewGS(UIView *v,CGFloat originalAlpha){
     if(!v)return;
@@ -90,9 +94,8 @@ static BOOL gsSearchOuterBarBgGS(UIView *v){
 @property(nonatomic,weak) UIView *parent,*context;
 @property(nonatomic,weak) UIWindow *window;
 @property(nonatomic) CGRect lastBounds;
-@property(nonatomic) BOOL savedClips,changedClips,changedBgColor,changedBgImage;
+@property(nonatomic) BOOL savedClips,changedClips,changedBgColor;
 @property(nonatomic,strong) UIColor *savedBgColor;
-@property(nonatomic,strong) UIImage *savedBgImage;
 @property(nonatomic,strong) NSMapTable<UIView *,GSUSearchBgRecord *> *suppressed;
 - (void)restore;
 @end
@@ -107,15 +110,14 @@ static BOOL gsSearchOuterBarBgGS(UIView *v){
     if(_field){
         if(_changedClips){_field.clipsToBounds=_savedClips;_changedClips=NO;}
         if(_changedBgColor){_field.backgroundColor=_savedBgColor;_changedBgColor=NO;_savedBgColor=nil;}
-        if(_changedBgImage){_field.background=_savedBgImage;_changedBgImage=NO;_savedBgImage=nil;}
         GSPlatterRemove(_field);
     }
 }
 - (void)dealloc {
     NSMapTable<UIView *,GSUSearchBgRecord *> *copy=[_suppressed copy];
     UITextField *f=_field;BOOL restoreClips=_changedClips,origClips=_savedClips;
-    BOOL restoreBgC=_changedBgColor,restoreBgI=_changedBgImage;
-    UIColor *origBgC=_savedBgColor;UIImage *origBgI=_savedBgImage;
+    BOOL restoreBgC=_changedBgColor;
+    UIColor *origBgC=_savedBgColor;
     void (^cleanup)(void)=^{
         for(UIView *v in copy.keyEnumerator.allObjects){
             GSUSearchBgRecord *r=[copy objectForKey:v];
@@ -124,7 +126,6 @@ static BOOL gsSearchOuterBarBgGS(UIView *v){
         if(f){
             if(restoreClips)f.clipsToBounds=origClips;
             if(restoreBgC)f.backgroundColor=origBgC;
-            if(restoreBgI)f.background=origBgI;
             GSPlatterRemove(f);
         }
     };
@@ -262,7 +263,7 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
     }
     if(!library && context)gsCollectOuterSearchBarBgsGS(context,field,matches);
     if(!library && spotlight)gsSearchCollectOuterAncestorsGS(field,matches,seen);
-    BOOL needWrite=(state==nil) || !CGRectEqualToRect(state.lastBounds,field.bounds) || (objc_getAssociatedObject(field,&gsPlatterKey)==nil) || (!library && (gsSearchColorVisibleGS(field.backgroundColor) || field.background!=nil));
+    BOOL needWrite=(state==nil) || !CGRectEqualToRect(state.lastBounds,field.bounds) || (objc_getAssociatedObject(field,&gsPlatterKey)==nil) || (!library && gsSearchColorVisibleGS(field.backgroundColor));
     if(!needWrite){
         for(UIView *v in matches)if(v.alpha>0.01){needWrite=YES;break;}
     }
@@ -299,28 +300,24 @@ static GSUNativeSearchState *gsApplySearchFieldGS(UITextField *field,UIView *con
         if(!state.changedBgColor){state.savedBgColor=field.backgroundColor;state.changedBgColor=YES;}
         field.backgroundColor=UIColor.clearColor;
     }
-    if(!library && field.background){
-        if(!state.changedBgImage){state.savedBgImage=field.background;state.changedBgImage=YES;}
-        field.background=nil;
-    }
     CGFloat radius=MIN(field.bounds.size.height*0.5,24.0);
     BOOL forceDark=!library && (gsSearchIsSpotlightContextGS(field) || gsSearchExpectsDarkGlassGS(field));
+    UIUserInterfaceStyle desired=forceDark?UIUserInterfaceStyleDark:UIUserInterfaceStyleUnspecified;
     if(forceDark || library){
-        if(!objc_getAssociatedObject(field,&gsPlatterKey)){
-            UIView *glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
-            glass.userInteractionEnabled=NO;
-            objc_setAssociatedObject(field,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIView *existing=objc_getAssociatedObject(field,&gsPlatterKey);
+        if(!existing){
+            existing=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
+            existing.userInteractionEnabled=NO;
+            objc_setAssociatedObject(field,&gsPlatterKey,existing,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        if(existing.overrideUserInterfaceStyle!=desired)existing.overrideUserInterfaceStyle=desired;
     }
     CGFloat transparency=library?38.0:25.0;
     UIView *glass=GSPlatterApply(field,field.bounds,radius,transparency,85.0,68.0,55.0);
-    if(glass){
-        UIUserInterfaceStyle desired=forceDark?UIUserInterfaceStyleDark:UIUserInterfaceStyleUnspecified;
-        if(glass.overrideUserInterfaceStyle!=desired){
-            glass.overrideUserInterfaceStyle=desired;
-            [glass setNeedsLayout];
-            [glass layoutIfNeeded];
-        }
+    if(glass && glass.overrideUserInterfaceStyle!=desired){
+        glass.overrideUserInterfaceStyle=desired;
+        [glass setNeedsLayout];
+        [glass layoutIfNeeded];
     }
     state.lastBounds=field.bounds;
     if(GSDiagOn()){
@@ -347,6 +344,15 @@ static void libraryGS(UIView *bar,UITextField *field){
 }
 static void gsSuppressSpotlightBlurViewGS(UIView *blurView){
     if(!blurView || !GSOn(@"Search") || !GSOn(@"Spotlight"))return;
+    objc_setAssociatedObject(blurView,&gsSearchSuppressedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [blurView.layer removeAllAnimations];
+    if([blurView isKindOfClass:UIVisualEffectView.class]){
+        UIVisualEffectView *vev=(UIVisualEffectView *)blurView;
+        if(vev.effect)[UIView performWithoutAnimation:^{vev.effect=nil;}];
+    }
+    if(blurView.alpha>0.01 || blurView.layer.opacity>0.01f){
+        [UIView performWithoutAnimation:^{blurView.alpha=0.0;blurView.layer.opacity=0.0f;}];
+    }
     UIView *parent=blurView.superview;
     if(!parent)return;
     for(UIView *sib in parent.subviews){

@@ -1,4 +1,4 @@
-"""0.1.5 GlassPlatter replacement, circuit-breaker, search/dock & global share-card checks."""
+"""0.1.18 GlassPlatter replacement, circuit-breaker, navigation & search/dock checks."""
 from pathlib import Path
 import math
 
@@ -8,15 +8,16 @@ nav = (root / 'Navigation.inc').read_text()
 search = (root / 'Search.inc').read_text()
 dock = (root / 'SearchDock.inc').read_text()
 skin = (root / 'SearchSurface.inc').read_text()
-share = (root / 'Share.inc').read_text()
-share_layout = (root / 'ShareLayout.inc').read_text()
-share_actions = (root / 'ShareActions.inc').read_text()
-share_geo = (root / 'ShareGeometry.inc').read_text()
 
-# 1. Unified GlassPlatter + reversible native suppression (never .hidden=YES).
-for name, text in [('nav', nav), ('skin', skin), ('share', share)]:
+# 0. ShareSheet module is completely removed.
+for gone in ('Share.inc', 'ShareActions.inc', 'ShareGeometry.inc', 'ShareLayout.inc'):
+    assert not (root / gone).exists(), gone
+
+# 1. Unified GlassPlatter + reversible native suppression (never .hidden=YES, never field.background=nil).
+for name, text in [('nav', nav), ('skin', skin)]:
     assert '.hidden=YES' not in text, name
     assert 'GSPlatterApply(' in text, name
+assert 'field.background=nil' not in skin
 assert 'backgroundEffects' in nav and 'setBackgroundEffects:' in nav
 assert 'gsNavButtonPlatterRectGS(' in nav and '_UIButtonBarButton' in nav and '_UINavigationBarContentView' in nav
 assert 'GSPlatterRemove(' in nav and 'GSPlatterRemove(' in skin
@@ -24,19 +25,11 @@ assert 'GSPlatterRemove(' in nav and 'GSPlatterRemove(' in skin
 # 2. Circuit-breaker & diagnostic invariants.
 assert 'gsCircuitCheckGS(' in nav and 'gsCircuitCheckGS(' in skin
 assert 'gsCircuitCheckGS(' in dock and 'dockRejectedGS(' in search
-assert 'gsCircuitCheckGS(' in share and 'GSLog(' in main
+assert 'GSLog(' in main
 assert main.count('notify_register_dispatch(') == 1
-assert all(text.count('notify_register_dispatch(') == 0 for text in (nav, search, dock, skin, share))
+assert all(text.count('notify_register_dispatch(') == 0 for text in (nav, search, dock, skin))
 
-# 3. Share: global UIActivityViewController support + independent delegate + remote isolation.
-assert 'GSUCard' in share and 'GSUTransition' in share and 'completionWithItemsHandler' in share
-assert 'shareDelegateSystemGS(' in share and 'UIModalPresentationPopover' in share
-assert 'cv.delegate!=(id)vc' not in share_actions
-assert 'secondarySystemBackgroundColor' not in share_actions
-assert 'shareHasRemoteGS' in share_actions and 'CALayerHost' in share_layout
-assert 'gsShareCardFrameGS(' in share
-
-# 4. Search field geometry model verified against captured device frames.
+# 3. Search field geometry model verified against captured device frames.
 def search_field_rect(r, field):
     rx, ry, rw, rh = r
     fx, fy, fw, fh = field
@@ -56,32 +49,7 @@ library_field = (0.0, 0.0, 364.0, 48.0)
 assert search_field_rect((-3.66667, 2.66667, 364.0, 48.0), library_field)
 assert not search_field_rect((-33.0, -76.3333, 430.0, 147.0), library_field)
 
-# 5. Share card floating & compact-height geometry model (mirrors gsShareCardFrameGS).
-def share_card_frame(bw, bh, safe_top, safe_bottom, preferred_h, compact_h, expanded):
-    margin_x = 12.0
-    bottom_float = max(12.0, safe_bottom)
-    top_limit = max(16.0, safe_top + 12.0)
-    width = max(260.0, bw - margin_x * 2.0)
-    max_h = max(280.0, bh - top_limit - bottom_float)
-    if (not expanded) and math.isfinite(compact_h) and compact_h >= 220.0:
-        h = min(max(280.0, compact_h), max_h)
-    else:
-        h = preferred_h if (math.isfinite(preferred_h) and preferred_h >= 300.0) else max(460.0, bh * 0.56)
-        h = min(max(300.0, h), max_h)
-    return (margin_x, bh - bottom_float - h, width, h)
-
-share_cases = 0
-for bw, bh in ((375.0, 667.0), (390.0, 844.0), (430.0, 932.0)):
-    for st, sb in ((20.0, 0.0), (59.0, 34.0)):
-        x, y, w, h = share_card_frame(bw, bh, st, sb, 0.0, 340.0, False)
-        assert x == 12.0 and w == bw - 24.0 and h == 340.0
-        assert abs((bh - (y + h)) - max(12.0, sb)) < 1e-6
-        assert y >= st + 12.0 - 1e-6
-        x2, y2, w2, h2 = share_card_frame(bw, bh, st, sb, 0.0, 340.0, True)
-        assert h2 > h and x2 == 12.0 and w2 == bw - 24.0
-        share_cases += 2
-
-# 6. Dock target model.
+# 4. Dock target model.
 def rect_intersect(a, b):
     x1 = max(a[0], b[0])
     y1 = max(a[1], b[1])
@@ -129,4 +97,4 @@ for width in (320, 375, 390, 414, 430):
                         assert res is not None
                         dock_cases += 1
 
-print(f'layout models OK: {dock_cases} dock cases, {share_cases} share card cases, GlassPlatter & global share invariants passed')
+print(f'layout models OK: {dock_cases} dock cases, GlassPlatter & nav/search invariants passed')

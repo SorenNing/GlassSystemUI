@@ -122,7 +122,6 @@ static BOOL gsIsPlatterViewGS(UIView *v){
 static void hookSearchAlphaLockGS(Class c);
 #include "Navigation.inc"
 #include "Search.inc"
-#include "Share.inc"
 static char gsHooksKey;
 static BOOL claimHookGS(Class c,SEL sel,NSUInteger arguments){
     if(!c)return NO;
@@ -227,15 +226,48 @@ static void hookSearchAlphaLockGS(Class c){
     });
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
-static void hookPresentGS(void){
-    SEL sel=@selector(presentViewController:animated:completion:);
-    if(!claimHookGS(UIViewController.class,sel,5))return;
-    Method m=class_getInstanceMethod(UIViewController.class,sel);IMP orig=method_getImplementation(m);
-    IMP next=imp_implementationWithBlock(^(UIViewController *selfVC,UIViewController *presented,BOOL animated,void (^completion)(void)){
-        prepareShareGS(presented);
-        ((void(*)(id,SEL,UIViewController *,BOOL,void (^)(void)))orig)(selfVC,sel,presented,animated,completion);
-    });
-    class_replaceMethod(UIViewController.class,sel,next,method_getTypeEncoding(m));
+static void hookSpotlightBlurEffectLockGS(Class c){
+    SEL efSel=@selector(setEffect:);
+    if(claimHookGS(c,efSel,3)){
+        Method m=class_getInstanceMethod(c,efSel);IMP orig=method_getImplementation(m);
+        IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,UIVisualEffect *effect){
+            UIVisualEffect *out=(GSOn(@"Search") && GSOn(@"Spotlight"))?nil:effect;
+            ((void(*)(id,SEL,UIVisualEffect *))orig)(selfV,efSel,out);
+        });
+        class_replaceMethod(c,efSel,next,method_getTypeEncoding(m));
+    }
+    SEL bgSel=@selector(setBackgroundEffects:);
+    if(claimHookGS(c,bgSel,3)){
+        Method m=class_getInstanceMethod(c,bgSel);IMP orig=method_getImplementation(m);
+        IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,NSArray<UIVisualEffect *> *effects){
+            NSArray<UIVisualEffect *> *out=(GSOn(@"Search") && GSOn(@"Spotlight"))?@[]:effects;
+            ((void(*)(id,SEL,NSArray<UIVisualEffect *> *))orig)(selfV,bgSel,out);
+        });
+        class_replaceMethod(c,bgSel,next,method_getTypeEncoding(m));
+    }
+}
+static void installSpotlightGS(void){
+    static BOOL fieldReady=NO,blurReady=NO;static id listener;
+    if(fieldReady && blurReady)return;
+    Class spField=NSClassFromString(@"SPUITextField");
+    Class spBlur=NSClassFromString(@"SPUIHeaderBlurView");
+    if(spField && !fieldReady){
+        fieldReady=YES;
+        afterLayoutGS(spField,@selector(layoutSubviews),^(id f){GSField(f);});
+        afterLayoutGS(spField,@selector(didMoveToWindow),^(id f){GSField(f);});
+        afterIdGS(spField,@selector(willMoveToWindow:),^(id f,id w){if(w)GSField(f);});
+        afterIdGS(spField,@selector(didAddSubview:),^(id f,__unused id s){GSField(f);});
+    }
+    if(spBlur && !blurReady){
+        blurReady=YES;
+        hookSearchAlphaLockGS(spBlur);
+        hookSpotlightBlurEffectLockGS(spBlur);
+        afterLayoutGS(spBlur,@selector(didMoveToWindow),^(id v){gsSuppressSpotlightBlurViewGS(v);});
+        afterLayoutGS(spBlur,@selector(layoutSubviews),^(id v){gsSuppressSpotlightBlurViewGS(v);});
+        afterIdGS(spBlur,@selector(willMoveToSuperview:),^(id v,__unused id s){gsSuppressSpotlightBlurViewGS(v);});
+    }
+    if(fieldReady && blurReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
+    if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installSpotlightGS();});}];
 }
 static void installPhotoNavGS(void){
     static BOOL installed=NO;static id listener;
@@ -248,44 +280,6 @@ static void installPhotoNavGS(void){
         if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;
     }
     if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installPhotoNavGS();});}];
-}
-static void installShareGS(void){
-    static id listener;static BOOL contentReady=NO,groupReady=NO,cellReady=NO,heroReady=NO,sceneReady=NO;
-    if(contentReady && groupReady && cellReady && heroReady && sceneReady)return;
-    Class content=NSClassFromString(@"UIActivityContentViewController");
-    Class groupCell=NSClassFromString(@"UIActivityActionGroupCell");
-    Class cell=NSClassFromString(@"UIActivityActionCell");
-    Class heroCell=NSClassFromString(@"UIActivityHeroActionCell");
-    Class sceneVC=NSClassFromString(@"SHSheetSceneViewController");
-    if(content && !contentReady){
-        contentReady=YES;
-        afterBoolGS(content,@selector(viewWillAppear:),^(id vc){shareHostGS(vc);});
-        afterBoolGS(content,@selector(viewDidAppear:),^(id vc){shareHostGS(vc);});
-        afterLayoutGS(content,@selector(viewDidLayoutSubviews),^(id vc){shareHostGS(vc);});
-        afterBoolGS(content,@selector(viewDidDisappear:),^(UIViewController *vc){shareDetachGS(vc);});
-    }
-    if(groupCell && !groupReady){
-        groupReady=YES;
-        afterLayoutGS(groupCell,@selector(didMoveToWindow),^(id view){shareCellGS(view);});
-        afterLayoutGS(groupCell,@selector(layoutSubviews),^(id view){shareCellGS(view);});
-    }
-    if(cell && !cellReady){
-        cellReady=YES;
-        afterLayoutGS(cell,@selector(didMoveToWindow),^(id view){shareCellGS(view);});
-        afterLayoutGS(cell,@selector(layoutSubviews),^(id view){shareCellGS(view);});
-    }
-    if(heroCell && !heroReady){
-        heroReady=YES;
-        afterLayoutGS(heroCell,@selector(didMoveToWindow),^(id view){shareCellGS(view);});
-        afterLayoutGS(heroCell,@selector(layoutSubviews),^(id view){shareCellGS(view);});
-    }
-    if(sceneVC && !sceneReady){
-        sceneReady=YES;
-        afterBoolGS(sceneVC,@selector(viewWillAppear:),^(id vc){shareActivityGS(vc);});
-        afterLayoutGS(sceneVC,@selector(viewDidLayoutSubviews),^(id vc){shareActivityGS(vc);});
-    }
-    if(contentReady && groupReady && cellReady && heroReady && sceneReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
-    if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note){dispatch_async(dispatch_get_main_queue(),^{installShareGS();});}];
 }
 static void installLibraryGS(void){
     static BOOL barReady=NO,fieldReady=NO;static id listener;
@@ -315,10 +309,9 @@ static void installGS(void){
             reloadGS();
             navSettingsChangedGS();
             gsSearchSettingsChangedGS();
-            shareSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.16 en=%d nav=%d srch=%d flt=%d lib=%d shr=%d lay=%d",
-            GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Share"),GSOn(@"Layout")]);
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.18 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+            GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
         hookSearchAlphaLockGS(NSClassFromString(@"TLKProminenceView"));
@@ -329,19 +322,7 @@ static void installGS(void){
         afterLayoutGS(UISearchTextField.class,@selector(didMoveToWindow),^(id f){GSField(f);});
         afterIdGS(UISearchTextField.class,@selector(willMoveToWindow:),^(id f,id w){if(w)GSField(f);});
         afterIdGS(UISearchTextField.class,@selector(didAddSubview:),^(id f,__unused id s){GSField(f);});
-        Class spField=NSClassFromString(@"SPUITextField");
-        if(spField){
-            afterLayoutGS(spField,@selector(layoutSubviews),^(id f){GSField(f);});
-            afterLayoutGS(spField,@selector(didMoveToWindow),^(id f){GSField(f);});
-            afterIdGS(spField,@selector(willMoveToWindow:),^(id f,id w){if(w)GSField(f);});
-        }
-        Class spBlur=NSClassFromString(@"SPUIHeaderBlurView");
-        if(spBlur){
-            hookSearchAlphaLockGS(spBlur);
-            afterLayoutGS(spBlur,@selector(didMoveToWindow),^(id v){gsSuppressSpotlightBlurViewGS(v);});
-            afterLayoutGS(spBlur,@selector(layoutSubviews),^(id v){gsSuppressSpotlightBlurViewGS(v);});
-            afterIdGS(spBlur,@selector(willMoveToSuperview:),^(id v,__unused id s){gsSuppressSpotlightBlurViewGS(v);});
-        }
+        installSpotlightGS();
         if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return;}
         hookNavBgVevReplaceGS();
         hookTintLockGS(UINavigationBar.class);
@@ -377,10 +358,6 @@ static void installGS(void){
         afterBoolGS(UISearchController.class,@selector(setActive:),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(viewDidAppear:),^(id sc){searchControllerGS(sc);});
         afterBoolGS(UISearchController.class,@selector(viewDidDisappear:),^(id sc){searchControllerGS(sc);});
-        hookPresentGS();
-        afterLayoutGS(UIActivityViewController.class,@selector(viewDidLayoutSubviews),^(id vc){shareActivityGS(vc);});
-        afterBoolGS(UIActivityViewController.class,@selector(viewDidDisappear:),^(UIViewController *vc){shareDetachGS(vc);});
-        installShareGS();
     });
 }
 __attribute__((constructor)) static void beginGS(void){installGS();}

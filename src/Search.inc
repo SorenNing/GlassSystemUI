@@ -41,7 +41,7 @@ static void updateDockGS(UINavigationController *nav){
     UISearchController *sc=item.searchController;
     GSUDockHost *g=objc_getAssociatedObject(nav,&previousDock);
     if(g && g.adjusting)return;
-    BOOL valid=vc && nav.viewIfLoaded.window && nav.viewIfLoaded.bounds.size.height>300 && !keepTop(vc) && !shareBranch(nav.navigationBar);
+    BOOL valid=vc && nav.viewIfLoaded.window && nav.viewIfLoaded.bounds.size.height>300 && !keepTop(vc);
     if(g && (g.stopped || !valid || g.owner!=vc || (g.item && (g.item!=item || g.controller!=sc)))){
         [g stop];objc_setAssociatedObject(nav,&previousDock,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);g=nil;
     }
