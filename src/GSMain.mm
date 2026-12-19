@@ -171,6 +171,12 @@ static void afterFloatGS(Class c,SEL sel,void (^action)(id)){
     IMP next=imp_implementationWithBlock(^(id view,CGFloat val){((void(*)(id,SEL,CGFloat))orig)(view,sel,val);action(view);});
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
+static void afterIntegerGS(Class c,SEL sel,void (^action)(id)){
+    if(!claimHookGS(c,sel,3))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(id view,NSInteger val){((void(*)(id,SEL,NSInteger))orig)(view,sel,val);action(view);});
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
 static void hookTintLockGS(Class c){
     SEL sel=@selector(setTintColor:);
     if(!claimHookGS(c,sel,3))return;
@@ -324,6 +330,19 @@ static void hookSafariCapsuleTouchGS(Class capCls){
             class_replaceMethod(capCls,hitSel,next,method_getTypeEncoding(m));
         }
     }
+    SEL piSel=@selector(pointInside:withEvent:);
+    if(![keys containsObject:@"pointInside:withEvent:"]){
+        Method m=class_getInstanceMethod(capCls,piSel);
+        if(m && method_getNumberOfArguments(m)==4){
+            [keys addObject:@"pointInside:withEvent:"];
+            IMP orig=method_getImplementation(m);
+            IMP next=imp_implementationWithBlock(^BOOL(UIView *selfV,CGPoint pt,UIEvent *ev){
+                if(gsSafariPointInsideGS(selfV,pt,ev))return YES;
+                return ((BOOL(*)(id,SEL,CGPoint,UIEvent *))orig)(selfV,piSel,pt,ev);
+            });
+            class_replaceMethod(capCls,piSel,next,method_getTypeEncoding(m));
+        }
+    }
     SEL recSel=@selector(gestureRecognizer:shouldReceiveTouch:);
     if(![keys containsObject:@"gestureRecognizer:shouldReceiveTouch:"]){
         Method m=class_getInstanceMethod(capCls,recSel);
@@ -408,7 +427,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.32 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.33 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
@@ -443,6 +462,8 @@ static void installGS(void){
         afterFloatGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(setContentAlpha:),^(id v){navGS(v);});
         afterLayoutGS(UISegmentedControl.class,@selector(layoutSubviews),^(id v){navGS(v);});
         afterLayoutGS(UISegmentedControl.class,@selector(didMoveToWindow),^(id v){navGS(v);});
+        afterLayoutGS(UISegmentedControl.class,NSSelectorFromString(@"_updateSelectionIndicator"),^(id v){navGS(v);});
+        afterIntegerGS(UISegmentedControl.class,@selector(setSelectedSegmentIndex:),^(id v){navGS(v);});
         afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(didAddSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
         afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(willRemoveSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(didMoveToWindow),^(id v){navGS(v);});

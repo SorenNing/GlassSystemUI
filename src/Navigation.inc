@@ -513,7 +513,9 @@ static CGRect gsNavConvertRectGS(UIView *fromView,CGRect rect,UIView *toView,BOO
     return [fromView convertRect:rect toView:toView];
 }
 // Compute tight foreground content rect & live maximum content opacity directly in pillsHost space.
-static void gsNavContentInHostGS(UIView *v,UIView *bar,UIView *pillsHost,NSInteger depth,BOOL usePresentation,CGRect *box,BOOL *hasLabel,BOOL *hasNativeBg,CGFloat *maxContentAlpha,BOOL *anyAnim){
+// Track labelBox and imageBox separately so interactive swipe-back split (chevron pinned left while
+// back-title slides right) can be detected without stretching a ghost glass pill across top-left.
+static void gsNavContentInHostGS(UIView *v,UIView *bar,UIView *pillsHost,NSInteger depth,BOOL usePresentation,CGRect *box,CGRect *labelBox,CGRect *imageBox,BOOL *hasLabel,BOOL *hasNativeBg,CGFloat *maxContentAlpha,CGFloat *maxLabelAlpha,CGFloat *maxImageAlpha,BOOL *anyAnim){
     if(!v || depth<=0 || v.hidden || gsIsPlatterViewGS(v) || [v isKindOfClass:GSUNavPillsHost.class])return;
     if(v.layer.animationKeys.count>0)*anyAnim=YES;
     if([v isKindOfClass:NSClassFromString(@"_UISystemBackgroundView")] || [v isKindOfClass:UIVisualEffectView.class]){
@@ -524,9 +526,11 @@ static void gsNavContentInHostGS(UIView *v,UIView *bar,UIView *pillsHost,NSInteg
         if(l.text.length || l.attributedText.length){
             CGFloat op=gsNavChainOpacityGS(l,bar,usePresentation);
             if(op>*maxContentAlpha)*maxContentAlpha=op;
+            if(maxLabelAlpha && op>*maxLabelAlpha)*maxLabelAlpha=op;
             CGRect r=gsNavConvertRectGS(l,l.bounds,pillsHost,usePresentation);
             if(navRectGS(r) && r.size.width>1 && r.size.height>1){
                 *box=CGRectIsEmpty(*box)?r:CGRectUnion(*box,r);
+                if(labelBox)*labelBox=CGRectIsEmpty(*labelBox)?r:CGRectUnion(*labelBox,r);
                 *hasLabel=YES;
             }
         }
@@ -534,17 +538,19 @@ static void gsNavContentInHostGS(UIView *v,UIView *bar,UIView *pillsHost,NSInteg
     }
     if([v isKindOfClass:UIImageView.class]){
         UIImageView *iv=(UIImageView *)v;
-        if(iv.image){
+        if(iv.image && ![NSStringFromClass(iv.class) isEqualToString:@"UISegment"]){
             CGFloat op=gsNavChainOpacityGS(iv,bar,usePresentation);
             if(op>*maxContentAlpha)*maxContentAlpha=op;
+            if(maxImageAlpha && op>*maxImageAlpha)*maxImageAlpha=op;
             CGRect r=gsNavConvertRectGS(iv,iv.bounds,pillsHost,usePresentation);
             if(navRectGS(r) && r.size.width>1 && r.size.height>1){
                 *box=CGRectIsEmpty(*box)?r:CGRectUnion(*box,r);
+                if(imageBox)*imageBox=CGRectIsEmpty(*imageBox)?r:CGRectUnion(*imageBox,r);
             }
         }
-        return;
+        if(!v.subviews.count)return;
     }
-    for(UIView *c in v.subviews)gsNavContentInHostGS(c,bar,pillsHost,depth-1,usePresentation,box,hasLabel,hasNativeBg,maxContentAlpha,anyAnim);
+    for(UIView *c in v.subviews)gsNavContentInHostGS(c,bar,pillsHost,depth-1,usePresentation,box,labelBox,imageBox,hasLabel,hasNativeBg,maxContentAlpha,maxLabelAlpha,maxImageAlpha,anyAnim);
 }
 static CGRect gsNavButtonPlatterRectGS(CGRect contentBox,CGRect barBoundsInTarget,BOOL hasLabel){
     if(!navRectGS(contentBox))return CGRectZero;
@@ -605,8 +611,78 @@ static UISegmentedControl *gsNavFindSegmentedGS(UIView *v,NSInteger depth){
     }
     return nil;
 }
+static UIColor *gsNavSegCapsuleColorGS(void){
+    static UIColor *col=nil;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        col=[UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc){
+            if(tc.userInterfaceStyle==UIUserInterfaceStyleDark){
+                return [UIColor colorWithWhite:1.0 alpha:0.22];
+            }
+            return [UIColor colorWithWhite:0.0 alpha:0.13];
+        }];
+    });
+    return col;
+}
+static void gsNavStyleSegThumbViewGS(UIView *ind,BOOL isPrimary){
+    if(![ind isKindOfClass:UIView.class])return;
+    static const NSInteger kSegThumbTag=7391401;
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if([ind isKindOfClass:UIImageView.class]){
+            UIImageView *iv=(UIImageView *)ind;
+            if(iv.image)iv.image=nil;
+            if(iv.layer.contents)iv.layer.contents=nil;
+        }
+        ind.backgroundColor=UIColor.clearColor;
+        ind.layer.backgroundColor=UIColor.clearColor.CGColor;
+        ind.layer.shadowOpacity=0.0;
+        ind.layer.shadowRadius=0.0;
+        ind.layer.borderWidth=0.0;
+        if(!isPrimary){
+            UIView *old=[ind viewWithTag:kSegThumbTag];
+            if(old)[old removeFromSuperview];
+            if(ind.alpha>0.01)ind.alpha=0.0;
+            [CATransaction commit];
+            return;
+        }
+        ind.clipsToBounds=NO;
+        if(ind.alpha<0.99)ind.alpha=1.0;
+        for(UIView *sub in ind.subviews){
+            if(sub.tag==kSegThumbTag)continue;
+            NSString *cn=NSStringFromClass(sub.class);
+            if([sub isKindOfClass:UIImageView.class] || [cn containsString:@"Shadow"] || [cn containsString:@"Backdrop"]){
+                if(sub.alpha>0.01)sub.alpha=0.0;
+            }
+        }
+        UIView *cap=[ind viewWithTag:kSegThumbTag];
+        if(!cap){
+            cap=[[UIView alloc] initWithFrame:ind.bounds];
+            cap.tag=kSegThumbTag;
+            cap.userInteractionEnabled=NO;
+            [ind insertSubview:cap atIndex:0];
+        }else if(ind.subviews.firstObject!=cap){
+            [ind sendSubviewToBack:cap];
+        }
+        if(navRectGS(ind.bounds) && ind.bounds.size.width>=16.0 && ind.bounds.size.height>=14.0){
+            CGRect cf=CGRectInset(ind.bounds,-2.0,-3.0);
+            if(!CGRectEqualToRect(cap.frame,cf))cap.frame=cf;
+            CGFloat r=MIN(cf.size.width,cf.size.height)*0.5;
+            if(fabs(cap.layer.cornerRadius-r)>0.25)cap.layer.cornerRadius=r;
+            cap.layer.cornerCurve=kCACornerCurveCircular;
+            cap.layer.masksToBounds=YES;
+            cap.backgroundColor=gsNavSegCapsuleColorGS();
+            if(cap.alpha<0.99)cap.alpha=1.0;
+        }else if(cap.alpha>0.01){
+            cap.alpha=0.0;
+        }
+        [CATransaction commit];
+    }];
+}
 static void gsNavClearSegmentedBgGS(UISegmentedControl *seg){
     if(!seg)return;
+    seg.clipsToBounds=NO;
     seg.backgroundColor=UIColor.clearColor;
     seg.layer.backgroundColor=UIColor.clearColor.CGColor;
     Ivar bdIv=class_getInstanceVariable(UISegmentedControl.class,"_backdropView");
@@ -620,9 +696,17 @@ static void gsNavClearSegmentedBgGS(UISegmentedControl *seg){
     if((iv=class_getInstanceVariable(UISegmentedControl.class,"_selectionImageView")))selImg=object_getIvar(seg,iv);
     if((iv=class_getInstanceVariable(UISegmentedControl.class,"_highlightIndicatorView")))hlInd=object_getIvar(seg,iv);
     if((iv=class_getInstanceVariable(UISegmentedControl.class,"_highlightImageView")))hlImg=object_getIvar(seg,iv);
+    UIView *primary=nil;
+    for(UIView *cand in @[selInd ?: NSNull.null,selImg ?: NSNull.null]){
+        if([cand isKindOfClass:UIView.class] && cand.superview && navRectGS(cand.bounds) && cand.bounds.size.width>=16.0 && cand.bounds.size.height>=14.0){
+            primary=cand;break;
+        }
+    }
+    if(!primary)primary=([selInd isKindOfClass:UIView.class]?selInd:([selImg isKindOfClass:UIView.class]?selImg:nil));
+    if(primary)gsNavStyleSegThumbViewGS(primary,YES);
     for(UIView *ind in @[selInd ?: NSNull.null,selImg ?: NSNull.null,hlInd ?: NSNull.null,hlImg ?: NSNull.null]){
-        if([ind isKindOfClass:UIView.class] && ind.alpha>0.25){
-            ind.alpha=0.22;
+        if([ind isKindOfClass:UIView.class] && ind!=primary){
+            gsNavStyleSegThumbViewGS(ind,NO);
         }
     }
     for(UIView *sub in seg.subviews){
@@ -633,6 +717,15 @@ static void gsNavClearSegmentedBgGS(UISegmentedControl *seg){
             if(segBgIv){
                 UIView *sbg=object_getIvar(sub,segBgIv);
                 if([sbg isKindOfClass:UIView.class] && sbg.alpha>0.01)sbg.alpha=0.0;
+            }
+            if(!primary){
+                Ivar sIndIv=class_getInstanceVariable(sub.class,"_selectionIndicatorView");
+                Ivar sImgIv=class_getInstanceVariable(sub.class,"_selectionImageView");
+                UIView *sInd=sIndIv?object_getIvar(sub,sIndIv):nil;
+                UIView *sImg=sImgIv?object_getIvar(sub,sImgIv):nil;
+                UIView *sPri=([sInd isKindOfClass:UIView.class]?sInd:([sImg isKindOfClass:UIView.class]?sImg:nil));
+                if(sPri)gsNavStyleSegThumbViewGS(sPri,YES);
+                if([sImg isKindOfClass:UIView.class] && sImg!=sPri)gsNavStyleSegThumbViewGS(sImg,NO);
             }
         }else if(([sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UIVisualEffectView.class] || [clsName containsString:@"Backdrop"]) &&
                  sub.bounds.size.width>=seg.bounds.size.width*0.7){
@@ -660,22 +753,23 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
         if(contentView.layer.animationKeys.count>0)anyAnim=YES;
         cvRect=gsNavConvertRectGS(contentView,contentView.bounds,pillsHost,usePresentation);
     }
-    CGRect boxInHost=CGRectZero;BOOL hasLabel=NO,hasNativeBg=NO;CGFloat maxContentAlpha=0.0;
-    gsNavContentInHostGS(btn,bar,pillsHost,6,usePresentation,&boxInHost,&hasLabel,&hasNativeBg,&maxContentAlpha,&anyAnim);
-    // If foreground text/icons have faded out (e.g. during pop transition), hide pill immediately — no ghost empty capsule!
-    CGFloat effAlpha=MIN(btnChainAlpha,maxContentAlpha);
-    if(effAlpha<0.04){
-        if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
-        return anyAnim;
-    }
     CGRect frameInHost=CGRectZero;
+    CGRect boxInHost=CGRectZero,labelBox=CGRectZero,imageBox=CGRectZero;
+    BOOL hasLabel=NO,hasNativeBg=NO;
+    CGFloat maxContentAlpha=0.0,maxLabelAlpha=0.0,maxImageAlpha=0.0;
+    CGFloat effAlpha=btnChainAlpha;
     UISegmentedControl *segCtrl=gsNavFindSegmentedGS(btn,4);
     if(segCtrl){
         gsNavClearSegmentedBgGS(segCtrl);
+        effAlpha=MIN(btnChainAlpha,gsNavChainOpacityGS(segCtrl,bar,usePresentation));
+        if(effAlpha<0.25){
+            if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+            return anyAnim;
+        }
         if(navRectGS(segCtrl.bounds) && segCtrl.bounds.size.width>=40 && segCtrl.bounds.size.height>=20){
             CGRect r=gsNavConvertRectGS(segCtrl,segCtrl.bounds,pillsHost,usePresentation);
-            CGFloat targetH=MAX(38.0,ceil(r.size.height+6.0));
-            CGFloat targetW=ceil(r.size.width+16.0);
+            CGFloat targetH=MAX(42.0,ceil(r.size.height+10.0));
+            CGFloat targetW=ceil(r.size.width+20.0);
             CGFloat cx=CGRectGetMidX(r),cy=CGRectGetMidY(r);
             CGFloat x=round(cx-targetW*0.5),y=round(cy-targetH*0.5);
             if(navRectGS(pillsHost.bounds)){
@@ -687,15 +781,41 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
             }
             frameInHost=CGRectMake(x,y,targetW,targetH);
         }
-    }else if(hasNativeBg){
-        suppressNavVevGS(btn,bar,state,6);
-        UIView *sysBg=nil;
-        for(UIView *c in btn.subviews){
-            if([c isKindOfClass:NSClassFromString(@"_UISystemBackgroundView")]){sysBg=c;break;}
+    }else{
+        gsNavContentInHostGS(btn,bar,pillsHost,6,usePresentation,&boxInHost,&labelBox,&imageBox,&hasLabel,&hasNativeBg,&maxContentAlpha,&maxLabelAlpha,&maxImageAlpha,&anyAnim);
+        effAlpha=MIN(btnChainAlpha,maxContentAlpha);
+        // During interactive swipe-back, UIKit pins '<' on the left while sliding the back title right.
+        // Never stretch a hollow ghost capsule across top-left when chevron & title split apart.
+        if(!CGRectIsEmpty(labelBox) && !CGRectIsEmpty(imageBox)){
+            CGFloat splitGap=MAX(CGRectGetMinX(labelBox)-CGRectGetMaxX(imageBox),
+                                 CGRectGetMinX(imageBox)-CGRectGetMaxX(labelBox));
+            if(splitGap>12.0){
+                CGFloat fade=MAX(0.0,MIN(1.0,1.0-(splitGap-12.0)/8.0));
+                effAlpha*=fade;
+            }
+            if(usePresentation && (maxImageAlpha<0.85 || maxLabelAlpha<0.85)){
+                effAlpha=MIN(effAlpha,MIN(maxImageAlpha,maxLabelAlpha));
+            }
         }
-        if(sysBg && navRectGS(sysBg.bounds) && sysBg.bounds.size.width>=16 && sysBg.bounds.size.height>=16){
-            GSPlatterRemove(sysBg);
-            frameInHost=gsNavConvertRectGS(sysBg,sysBg.bounds,pillsHost,usePresentation);
+        // Cut off faint low-alpha transition ghost shadows cleanly while keeping settled pills at 1.0.
+        if(effAlpha<0.25){
+            if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
+            return anyAnim;
+        }
+        if(effAlpha<0.98){
+            CGFloat t=(effAlpha-0.25)/0.73;
+            effAlpha=t*t;
+        }
+        if(hasNativeBg){
+            suppressNavVevGS(btn,bar,state,6);
+            UIView *sysBg=nil;
+            for(UIView *c in btn.subviews){
+                if([c isKindOfClass:NSClassFromString(@"_UISystemBackgroundView")]){sysBg=c;break;}
+            }
+            if(sysBg && navRectGS(sysBg.bounds) && sysBg.bounds.size.width>=16 && sysBg.bounds.size.height>=16){
+                GSPlatterRemove(sysBg);
+                frameInHost=gsNavConvertRectGS(sysBg,sysBg.bounds,pillsHost,usePresentation);
+            }
         }
     }
     if(CGRectIsEmpty(frameInHost)){
@@ -1054,7 +1174,7 @@ static void updateToolbarButtonPillGS(GSUNavButtonPlatter *entry,UIToolbar *tb,G
         return;
     }
     CGRect boxInHost=CGRectZero;BOOL hasLabel=NO,hasNativeBg=NO,anyAnim=NO;CGFloat maxContentAlpha=0.0;
-    gsNavContentInHostGS(btn,tb,pillsHost,6,NO,&boxInHost,&hasLabel,&hasNativeBg,&maxContentAlpha,&anyAnim);
+    gsNavContentInHostGS(btn,tb,pillsHost,6,NO,&boxInHost,NULL,NULL,&hasLabel,&hasNativeBg,&maxContentAlpha,NULL,NULL,&anyAnim);
     BOOL enabled=gsToolbarButtonEnabledGS(btn,4);
     CGFloat effAlpha=enabled?MIN(btnChainAlpha,maxContentAlpha):btnChainAlpha;
     if(effAlpha<0.04 || maxContentAlpha<0.02 || CGRectIsEmpty(boxInHost)){
