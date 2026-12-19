@@ -371,7 +371,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     }];
 
     if(!threePiece){
-        BOOL keepTbHidden=(showingAlt || isTabOverviewTb || isMin);
+        BOOL keepTbHidden=(isTabOverviewTb || isMin);
         [UIView performWithoutAnimation:^{
             if(tb){
                 if(keepTbHidden){
@@ -384,6 +384,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
             }
             if(state.barHost)state.barHost.alpha=0.0;
         }];
+        if(tb && !keepTbHidden)toolbarGS(tb);
         gsSafariUpdateCircleButtonGS(state.leftButton,NO,NO,CGRectZero);
         gsSafariUpdateCircleButtonGS(state.rightButton,NO,NO,CGRectZero);
         if([cv respondsToSelector:@selector(numberOfItems)] && [cv respondsToSelector:@selector(viewForItemAtIndex:)]){

@@ -279,24 +279,30 @@ static GSUNavPillsHost *ensureNavPillsHostGS(UINavigationBar *bar,GSUNavState *s
         host.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
         state.pillsHost=host;
     }
-    UIView *barBg=nil,*contentView=nil;
+    UIView *barBg=nil,*firstContentView=nil;
     for(UIView *sub in bar.subviews){
         if(!barBg && [sub isKindOfClass:NSClassFromString(@"_UIBarBackground")])barBg=sub;
-        if(!contentView && [sub isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")])contentView=sub;
+        if(!firstContentView && [sub isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")])firstContentView=sub;
     }
     [UIView performWithoutAnimation:^{
         if(!CGRectEqualToRect(host.frame,bar.bounds))host.frame=bar.bounds;
         if(host.superview!=bar){
             [host removeFromSuperview];
-            if(contentView)[bar insertSubview:host belowSubview:contentView];
+            if(firstContentView)[bar insertSubview:host belowSubview:firstContentView];
             else if(barBg)[bar insertSubview:host aboveSubview:barBg];
             else [bar insertSubview:host atIndex:0];
         }else{
             NSUInteger hIdx=[bar.subviews indexOfObjectIdenticalTo:host];
             NSUInteger bgIdx=barBg?[bar.subviews indexOfObjectIdenticalTo:barBg]:NSNotFound;
-            NSUInteger cvIdx=contentView?[bar.subviews indexOfObjectIdenticalTo:contentView]:NSNotFound;
-            if(cvIdx!=NSNotFound && hIdx>cvIdx){
-                [bar insertSubview:host belowSubview:contentView];
+            NSUInteger minCvIdx=NSNotFound;
+            UIView *minCv=nil;
+            [bar.subviews enumerateObjectsUsingBlock:^(UIView *s,NSUInteger idx,__unused BOOL *stop){
+                if([s isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")] && minCvIdx==NSNotFound){
+                    minCvIdx=idx;minCv=s;
+                }
+            }];
+            if(minCv && hIdx>minCvIdx){
+                [bar insertSubview:host belowSubview:minCv];
             }else if(bgIdx!=NSNotFound && hIdx<bgIdx){
                 [bar insertSubview:host aboveSubview:barBg];
             }
@@ -612,6 +618,11 @@ static void gsNavClearSegmentedBgGS(UISegmentedControl *seg){
     if((iv=class_getInstanceVariable(UISegmentedControl.class,"_selectionImageView")))selImg=object_getIvar(seg,iv);
     if((iv=class_getInstanceVariable(UISegmentedControl.class,"_highlightIndicatorView")))hlInd=object_getIvar(seg,iv);
     if((iv=class_getInstanceVariable(UISegmentedControl.class,"_highlightImageView")))hlImg=object_getIvar(seg,iv);
+    for(UIView *ind in @[selInd ?: NSNull.null,selImg ?: NSNull.null,hlInd ?: NSNull.null,hlImg ?: NSNull.null]){
+        if([ind isKindOfClass:UIView.class] && ind.alpha>0.25){
+            ind.alpha=0.22;
+        }
+    }
     for(UIView *sub in seg.subviews){
         if(sub==selInd || sub==selImg || sub==hlInd || sub==hlImg)continue;
         NSString *clsName=NSStringFromClass(sub.class);
@@ -660,7 +671,19 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
     if(segCtrl){
         gsNavClearSegmentedBgGS(segCtrl);
         if(navRectGS(segCtrl.bounds) && segCtrl.bounds.size.width>=40 && segCtrl.bounds.size.height>=20){
-            frameInHost=gsNavConvertRectGS(segCtrl,segCtrl.bounds,pillsHost,usePresentation);
+            CGRect r=gsNavConvertRectGS(segCtrl,segCtrl.bounds,pillsHost,usePresentation);
+            CGFloat targetH=MAX(38.0,ceil(r.size.height+6.0));
+            CGFloat targetW=ceil(r.size.width+16.0);
+            CGFloat cx=CGRectGetMidX(r),cy=CGRectGetMidY(r);
+            CGFloat x=round(cx-targetW*0.5),y=round(cy-targetH*0.5);
+            if(navRectGS(pillsHost.bounds)){
+                CGFloat minX=CGRectGetMinX(pillsHost.bounds)+6.0;
+                CGFloat maxX=CGRectGetMaxX(pillsHost.bounds)-6.0;
+                if(targetW>(maxX-minX))targetW=maxX-minX;
+                if(x<minX)x=minX;
+                if(x+targetW>maxX)x=maxX-targetW;
+            }
+            frameInHost=CGRectMake(x,y,targetW,targetH);
         }
     }else if(hasNativeBg){
         suppressNavVevGS(btn,bar,state,6);
@@ -808,6 +831,7 @@ static void syncNavTransitionFrameGS(GSUNavState *state){
         state.calmFrames++;
         if(state.calmFrames>=3){
             // One final model-layer settle pass so frames are exact after animation ends.
+            ensureNavPillsHostGS(bar,state);
             for(GSUNavButtonPlatter *b in state.buttons){
                 if(b.inBarHost && b.button)updateNavButtonPillLiveGS(b,bar,pillsHost,state,NO);
             }
@@ -822,6 +846,7 @@ static void navTransitionKickGS(UIView *view){
     UINavigationBar *bar=(UINavigationBar *)ancestorGS(view,UINavigationBar.class);
     if(!bar || !bar.window)return;
     GSUNavState *state=ensureNavStateGS(bar);
+    ensureNavPillsHostGS(bar,state);
     startNavDisplayLinkGS(bar,state,0.55);
 }
 static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview){
