@@ -17,6 +17,7 @@ static BOOL gsSafariIsAlphaLockedGS(UIView *v){
 }
 static void gsSafariLockAlphaGS(UIView *v,BOOL lock){
     if(!v)return;
+    BOOL wasLocked=gsSafariIsAlphaLockedGS(v);
     objc_setAssociatedObject(v,&safariAlphaLockKey,lock?@YES:nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if(lock){
         Class cls=[v class];
@@ -38,7 +39,7 @@ static void gsSafariLockAlphaGS(UIView *v,BOOL lock){
         }
         [v.layer removeAnimationForKey:@"opacity"];
         if(v.alpha>0.01)v.alpha=0.0;
-    }else{
+    }else if(wasLocked){
         if(v.alpha<0.99)v.alpha=1.0;
     }
 }
@@ -169,6 +170,15 @@ static BOOL gsSafariShouldIgnoreTouchGS(UIView *cv,UITouch *touch){
     GSSafariCapsuleState *state=objc_getAssociatedObject(cv,&safariStateKey);
     if(!state || !state.barHost || state.barHost.alpha<0.1)return NO;
     return touch.view && [touch.view isDescendantOfView:state.barHost];
+}
+static BOOL gsSafariIsCustomBarActiveGS(UIView *cv){
+    if(!cv || !cv.window || !GSOn(@"Navigation"))return NO;
+    GSSafariCapsuleState *state=objc_getAssociatedObject(cv,&safariStateKey);
+    if(state && state.barHost && state.barHost.window && !state.barHost.hidden && state.barHost.alpha>0.1)return YES;
+    BOOL isTop=[cv respondsToSelector:@selector(_layoutStyleIsTop)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(_layoutStyleIsTop)):NO;
+    BOOL isPortraitPhone=(cv.bounds.size.width>=300.0 && cv.bounds.size.width<520.0 &&
+                          cv.window.bounds.size.height>cv.window.bounds.size.width);
+    return (isPortraitPhone && !isTop);
 }
 static void gsSafariTriggerActionGS(UIView *srcView,UIBarButtonItem *item){
     UIControl *ctrl=gsSafariFindControlGS(srcView,4);
@@ -343,6 +353,53 @@ static void gsSafariStyleCapsuleViewGS(UIView *capsuleView,BOOL active){
         }
     }];
 }
+static void gsSafariCollectCapsulesGS(UIView *v,Class capCls,UIView *skipView,NSInteger depth,NSMutableArray<UIView *> *out){
+    if(!v || !capCls || depth<=0 || v==skipView)return;
+    for(UIView *sub in v.subviews){
+        if(sub==skipView)continue;
+        if([sub isKindOfClass:capCls]){
+            if(![out containsObject:sub])[out addObject:sub];
+        }else if(depth>1){
+            gsSafariCollectCapsulesGS(sub,capCls,skipView,depth-1,out);
+        }
+    }
+}
+static void gsSafariSyncSideCapsulesGS(UIView *cv,GSSafariCapsuleState *state,UIView *selectedCap,BOOL hideOthers,BOOL styleSelected){
+    if(!cv)return;
+    Class capCls=NSClassFromString(@"SFCapsuleView");
+    NSMutableArray<UIView *> *caps=[NSMutableArray array];
+    if(selectedCap)[caps addObject:selectedCap];
+    if(capCls)gsSafariCollectCapsulesGS(cv,capCls,state?state.barHost:nil,3,caps);
+    if([cv respondsToSelector:@selector(viewForItemAtIndex:)]){
+        unsigned long long cnt=[cv respondsToSelector:@selector(numberOfItems)]?((unsigned long long(*)(id,SEL))objc_msgSend)(cv,@selector(numberOfItems)):0;
+        NSIndexSet *loaded=[cv respondsToSelector:@selector(indexesOfLoadedViews)]?((NSIndexSet *(*)(id,SEL))objc_msgSend)(cv,@selector(indexesOfLoadedViews)):nil;
+        if(!loaded && [cv respondsToSelector:@selector(indexesOfVisibleItems)]){
+            loaded=((NSIndexSet *(*)(id,SEL))objc_msgSend)(cv,@selector(indexesOfVisibleItems));
+        }
+        if([loaded isKindOfClass:NSIndexSet.class] && cnt>0){
+            __block NSUInteger seen=0;
+            [loaded enumerateIndexesUsingBlock:^(NSUInteger idx,BOOL *stop){
+                if(seen>=64 || idx>=cnt){*stop=YES;return;}
+                seen++;
+                UIView *itemCap=((UIView *(*)(id,SEL,long long))objc_msgSend)(cv,@selector(viewForItemAtIndex:),(long long)idx);
+                if(itemCap && ![caps containsObject:itemCap])[caps addObject:itemCap];
+            }];
+        }
+    }
+    [UIView performWithoutAnimation:^{
+        for(UIView *c in caps){
+            if(hideOthers && c!=selectedCap){
+                gsSafariStyleCapsuleViewGS(c,NO);
+                gsSafariLockAlphaGS(c,YES);
+                c.userInteractionEnabled=NO;
+            }else{
+                gsSafariLockAlphaGS(c,NO);
+                c.userInteractionEnabled=YES;
+                if(styleSelected)gsSafariStyleCapsuleViewGS(c,YES);
+            }
+        }
+    }];
+}
 static void gsSafariRestoreCapsuleGS(UIView *cv,GSSafariCapsuleState *state){
     UIView *backdrop=gsSafariIvarGS(cv,"_toolbarBackdropView");
     UIView *sep=gsSafariIvarGS(cv,"_bottomSeparator");
@@ -363,8 +420,13 @@ static void gsSafariRestoreCapsuleGS(UIView *cv,GSSafariCapsuleState *state){
     gsSafariUpdateCircleButtonGS(state.forwardButton,NO,NO,CGRectZero);
     gsSafariUpdateCircleButtonGS(state.rightButton,NO,NO,CGRectZero);
     gsSafariHideExtraButtonsGS(state);
+    gsSafariSyncSideCapsulesGS(cv,state,nil,NO,NO);
+    Class capCls=NSClassFromString(@"SFCapsuleView");
+    NSMutableArray<UIView *> *caps=[NSMutableArray array];
     UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
-    if(cap)gsSafariStyleCapsuleViewGS(cap,NO);
+    if(cap)[caps addObject:cap];
+    if(capCls)gsSafariCollectCapsulesGS(cv,capCls,state?state.barHost:nil,3,caps);
+    for(UIView *c in caps)gsSafariStyleCapsuleViewGS(c,NO);
 }
 static void gsSafariRebuildMenusGS(GSSafariCapsuleState *state){
     if(state.rightButton && state.rightButton.menu!=state.rightItem.menu){
@@ -455,16 +517,9 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         gsSafariUpdateCircleButtonGS(state.forwardButton,NO,NO,CGRectZero);
         gsSafariUpdateCircleButtonGS(state.rightButton,NO,NO,CGRectZero);
         gsSafariHideExtraButtonsGS(state);
-        if([cv respondsToSelector:@selector(numberOfItems)] && [cv respondsToSelector:@selector(viewForItemAtIndex:)]){
-            unsigned long long cnt=((unsigned long long(*)(id,SEL))objc_msgSend)(cv,@selector(numberOfItems));
-            unsigned long long lim=(cnt>16)?16:cnt;
-            for(unsigned long long i=0;i<lim;i++){
-                UIView *itemCap=((UIView *(*)(id,SEL,long long))objc_msgSend)(cv,@selector(viewForItemAtIndex:),(long long)i);
-                if(itemCap)gsSafariStyleCapsuleViewGS(itemCap,YES);
-            }
-        }else if(cap){
-            gsSafariStyleCapsuleViewGS(cap,YES);
-        }
+        // Keep adjacent peek/trailing capsules hidden in portrait bottom-bar mode so they never flash behind buttons.
+        BOOL hideSideInNonThree=(isPortraitPhone && !isTop);
+        gsSafariSyncSideCapsulesGS(cv,state,cap,hideSideInNonThree,YES);
         return;
     }
 
@@ -631,7 +686,8 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         }
     }];
     state.adjusting=NO;
-    gsSafariStyleCapsuleViewGS(cap,YES);
+    // Only show & style the active capsule; lock all adjacent peek & trailing capsules transparent and non-interactive.
+    gsSafariSyncSideCapsulesGS(cv,state,cap,YES,YES);
 }
 static void gsSafariTabOverviewToolbarGS(UIView *tb){
     if(!tb || !tb.window)return;

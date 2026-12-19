@@ -387,6 +387,19 @@ static void hookSafariCapsuleTouchGS(Class capCls){
             class_replaceMethod(capCls,capHitSel,next,method_getTypeEncoding(m));
         }
     }
+    SEL peekTapSel=NSSelectorFromString(@"_didReceiveTapOnPeekCapsule:");
+    if(peekTapSel && ![keys containsObject:@"_didReceiveTapOnPeekCapsule:"]){
+        Method m=class_getInstanceMethod(capCls,peekTapSel);
+        if(m && method_getNumberOfArguments(m)==3){
+            [keys addObject:@"_didReceiveTapOnPeekCapsule:"];
+            IMP orig=method_getImplementation(m);
+            IMP next=imp_implementationWithBlock(^(UIView *selfV,id arg){
+                if(gsSafariIsCustomBarActiveGS(selfV))return;
+                ((void(*)(id,SEL,id))orig)(selfV,peekTapSel,arg);
+            });
+            class_replaceMethod(capCls,peekTapSel,next,method_getTypeEncoding(m));
+        }
+    }
 }
 static void installSafariGS(void){
     static BOOL capReady=NO,tabTbReady=NO;static id listener;
@@ -399,6 +412,8 @@ static void installSafariGS(void){
         afterLayoutGS(capCls,@selector(layoutSubviews),^(id v){gsSafariCapsuleLayoutGS(v);});
         afterLayoutGS(capCls,@selector(didMoveToWindow),^(id v){gsSafariCapsuleLayoutGS(v);});
         afterLayoutGS(capCls,@selector(safeAreaInsetsDidChange),^(id v){gsSafariCapsuleLayoutGS(v);});
+        afterLayoutGS(capCls,NSSelectorFromString(@"_updateCapsuleAlpha"),^(id v){gsSafariCapsuleLayoutGS(v);});
+        afterLayoutGS(capCls,NSSelectorFromString(@"_updateTrailingCapsule"),^(id v){gsSafariCapsuleLayoutGS(v);});
     }
     if(tabTbCls && !tabTbReady){
         tabTbReady=YES;
@@ -427,7 +442,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.34 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.35 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
