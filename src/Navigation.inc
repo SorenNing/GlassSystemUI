@@ -588,6 +588,45 @@ static void pruneStaleNavPillsGS(UINavigationBar *bar,GSUNavState *state){
     }];
     if(dead.count)[state.buttons removeObjectsAtIndexes:dead];
 }
+static UISegmentedControl *gsNavFindSegmentedGS(UIView *v,NSInteger depth){
+    if(!v || depth<=0)return nil;
+    if([v isKindOfClass:UISegmentedControl.class])return (UISegmentedControl *)v;
+    for(UIView *c in v.subviews){
+        UISegmentedControl *found=gsNavFindSegmentedGS(c,depth-1);
+        if(found)return found;
+    }
+    return nil;
+}
+static void gsNavClearSegmentedBgGS(UISegmentedControl *seg){
+    if(!seg)return;
+    seg.backgroundColor=UIColor.clearColor;
+    seg.layer.backgroundColor=UIColor.clearColor.CGColor;
+    Ivar bdIv=class_getInstanceVariable(UISegmentedControl.class,"_backdropView");
+    if(bdIv){
+        UIView *bd=object_getIvar(seg,bdIv);
+        if([bd isKindOfClass:UIView.class] && bd.alpha>0.01)bd.alpha=0.0;
+    }
+    UIView *selInd=nil,*selImg=nil,*hlInd=nil,*hlImg=nil;
+    Ivar iv;
+    if((iv=class_getInstanceVariable(UISegmentedControl.class,"_selectionIndicatorView")))selInd=object_getIvar(seg,iv);
+    if((iv=class_getInstanceVariable(UISegmentedControl.class,"_selectionImageView")))selImg=object_getIvar(seg,iv);
+    if((iv=class_getInstanceVariable(UISegmentedControl.class,"_highlightIndicatorView")))hlInd=object_getIvar(seg,iv);
+    if((iv=class_getInstanceVariable(UISegmentedControl.class,"_highlightImageView")))hlImg=object_getIvar(seg,iv);
+    for(UIView *sub in seg.subviews){
+        if(sub==selInd || sub==selImg || sub==hlInd || sub==hlImg)continue;
+        NSString *clsName=NSStringFromClass(sub.class);
+        if([clsName isEqualToString:@"UISegment"]){
+            Ivar segBgIv=class_getInstanceVariable(sub.class,"_backgroundView");
+            if(segBgIv){
+                UIView *sbg=object_getIvar(sub,segBgIv);
+                if([sbg isKindOfClass:UIView.class] && sbg.alpha>0.01)sbg.alpha=0.0;
+            }
+        }else if(([sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UIVisualEffectView.class] || [clsName containsString:@"Backdrop"]) &&
+                 sub.bounds.size.width>=seg.bounds.size.width*0.7){
+            if(sub.alpha>0.01)sub.alpha=0.0;
+        }
+    }
+}
 static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar *bar,GSUNavPillsHost *pillsHost,GSUNavState *state,BOOL usePresentation){
     UIView *btn=entry.button;
     if(!btn || !btn.window || ![btn isDescendantOfView:bar]){
@@ -617,7 +656,13 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
         return anyAnim;
     }
     CGRect frameInHost=CGRectZero;
-    if(hasNativeBg){
+    UISegmentedControl *segCtrl=gsNavFindSegmentedGS(btn,4);
+    if(segCtrl){
+        gsNavClearSegmentedBgGS(segCtrl);
+        if(navRectGS(segCtrl.bounds) && segCtrl.bounds.size.width>=40 && segCtrl.bounds.size.height>=20){
+            frameInHost=gsNavConvertRectGS(segCtrl,segCtrl.bounds,pillsHost,usePresentation);
+        }
+    }else if(hasNativeBg){
         suppressNavVevGS(btn,bar,state,6);
         UIView *sysBg=nil;
         for(UIView *c in btn.subviews){
@@ -672,17 +717,9 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
 static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state){
     if(!btn || !bar)return;
     BOOL isPhotoOverlay=[btn isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")];
-    BOOL isSegmented=[btn isKindOfClass:UISegmentedControl.class];
-    if(isSegmented){
-        UISegmentedControl *seg=(UISegmentedControl *)btn;
-        seg.backgroundColor=UIColor.clearColor;
-        seg.layer.backgroundColor=UIColor.clearColor.CGColor;
-        for(UIView *sub in seg.subviews){
-            if([sub isKindOfClass:UIImageView.class] && sub.bounds.size.width>=seg.bounds.size.width*0.7){
-                sub.alpha=0.0;
-            }
-        }
-    }
+    UISegmentedControl *seg=gsNavFindSegmentedGS(btn,4);
+    BOOL isSegmented=(seg!=nil);
+    if(isSegmented)gsNavClearSegmentedBgGS(seg);
     if(!isPhotoOverlay && !isSegmented)gsNavApplyLabelColorGS(btn,6);
     GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
     if(!pillsHost)return;
@@ -716,7 +753,9 @@ static void scanNavButtonsGS(UIView *view,UINavigationBar *bar,GSUNavState *stat
         return;
     }
     if([view isKindOfClass:NSClassFromString(@"_UIButtonBarButton")] ||
-       [view isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")]){
+       [view isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")] ||
+       [view isKindOfClass:NSClassFromString(@"_UINavigationBarTitleControl")] ||
+       [view isKindOfClass:NSClassFromString(@"_UINavigationBarTitleView")]){
         applyNavButtonGS(view,bar,state);
         return;
     }
@@ -1042,7 +1081,8 @@ static void scanToolbarButtonsGS(UIView *view,UIToolbar *tb,GSUNavPillsHost *pil
        [view isKindOfClass:UISwitch.class] || [view isKindOfClass:UITextField.class] ||
        [view isKindOfClass:UIPageControl.class])return;
     if([view isKindOfClass:NSClassFromString(@"_UIButtonBarButton")]){
-        if(gsIsInteractiveToolbarButtonGS(view)){
+        if(gsIsInteractiveToolbarButtonGS(view) ||
+           (view.bounds.size.width>=28.0 && view.bounds.size.width<=260.0 && gsNavHasVisibleTextOrImageGS(view,4))){
             GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
             GSPlatterRemove(view);
             updateToolbarButtonPillGS(entry,tb,pillsHost,state);
@@ -1054,8 +1094,8 @@ static void scanToolbarButtonsGS(UIView *view,UIToolbar *tb,GSUNavPillsHost *pil
             GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
             GSPlatterRemove(view);
             updateToolbarButtonPillGS(entry,tb,pillsHost,state);
+            return;
         }
-        return;
     }
     if([view.superview isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")] &&
        ![view isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")]){

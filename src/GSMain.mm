@@ -408,7 +408,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.30 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.31 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
@@ -438,6 +438,11 @@ static void installGS(void){
         afterIdBoolGS(UINavigationBar.class,@selector(pushNavigationItem:animated:),^(id v){navTransitionKickGS(v);});
         afterIdBoolGS(UINavigationBar.class,@selector(setItems:animated:),^(id v){navTransitionKickGS(v);});
         afterLayoutGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(layoutSubviews),^(id v){navGS(v);});
+        afterLayoutGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(layoutSubviews),^(id v){navGS(v);});
+        afterFloatGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(setAlpha:),^(id v){navGS(v);});
+        afterFloatGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(setContentAlpha:),^(id v){navGS(v);});
+        afterLayoutGS(UISegmentedControl.class,@selector(layoutSubviews),^(id v){navGS(v);});
+        afterLayoutGS(UISegmentedControl.class,@selector(didMoveToWindow),^(id v){navGS(v);});
         afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(didAddSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
         afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(willRemoveSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(didMoveToWindow),^(id v){navGS(v);});
