@@ -400,12 +400,75 @@ static void hookSafariCapsuleTouchGS(Class capCls){
             class_replaceMethod(capCls,peekTapSel,next,method_getTypeEncoding(m));
         }
     }
+    SEL crSel=NSSelectorFromString(@"capsuleBackgroundCornerRadius");
+    if(crSel && ![keys containsObject:@"capsuleBackgroundCornerRadius"]){
+        Method m=class_getInstanceMethod(capCls,crSel);
+        if(m && method_getNumberOfArguments(m)==2){
+            [keys addObject:@"capsuleBackgroundCornerRadius"];
+            IMP orig=method_getImplementation(m);
+            IMP next=imp_implementationWithBlock(^double(UIView *selfV){
+                double r=((double(*)(id,SEL))orig)(selfV,crSel);
+                if(GSOn(@"Navigation") && r>0.0)return 22.0;
+                return r;
+            });
+            class_replaceMethod(capCls,crSel,next,method_getTypeEncoding(m));
+        }
+    }
+}
+static void hookSafariPreviewClassGS(Class cls){
+    if(!cls)return;
+    NSMutableSet *keys=objc_getAssociatedObject(cls,&gsHooksKey);
+    if(!keys){keys=[NSMutableSet set];objc_setAssociatedObject(cls,&gsHooksKey,keys,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    SEL sels[2]={
+        @selector(contextMenuInteraction:configuration:highlightPreviewForItemWithIdentifier:),
+        @selector(contextMenuInteraction:configuration:dismissalPreviewForItemWithIdentifier:)
+    };
+    NSString *names[2]={@"cmHighlightPreview",@"cmDismissalPreview"};
+    for(int i=0;i<2;i++){
+        if(![keys containsObject:names[i]]){
+            Method m=class_getInstanceMethod(cls,sels[i]);
+            if(m && method_getNumberOfArguments(m)==5){
+                [keys addObject:names[i]];
+                IMP orig=method_getImplementation(m);
+                SEL s=sels[i];
+                IMP next=imp_implementationWithBlock(^UITargetedPreview *(id selfO,id inter,id cfg,id ident){
+                    UITargetedPreview *p=((UITargetedPreview *(*)(id,SEL,id,id,id))orig)(selfO,s,inter,cfg,ident);
+                    return gsSafariFixPreviewGS(p);
+                });
+                class_replaceMethod(cls,s,next,method_getTypeEncoding(m));
+            }
+        }
+    }
+}
+static void hookSafariCapsuleViewGS(Class viewCls){
+    if(!viewCls)return;
+    NSMutableSet *keys=objc_getAssociatedObject(viewCls,&gsHooksKey);
+    if(!keys){keys=[NSMutableSet set];objc_setAssociatedObject(viewCls,&gsHooksKey,keys,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    SEL sel=@selector(setBackgroundCornerRadius:);
+    if(![keys containsObject:@"setBackgroundCornerRadius:"]){
+        Method m=class_getInstanceMethod(viewCls,sel);
+        if(m && method_getNumberOfArguments(m)==3){
+            [keys addObject:@"setBackgroundCornerRadius:"];
+            IMP orig=method_getImplementation(m);
+            IMP next=imp_implementationWithBlock(^(UIView *selfV,double r){
+                double out=r;
+                if(GSOn(@"Navigation") && navRectGS(selfV.bounds) && selfV.bounds.size.height>=24.0){
+                    out=MIN(22.0,selfV.bounds.size.height*0.5);
+                }
+                ((void(*)(id,SEL,double))orig)(selfV,sel,out);
+            });
+            class_replaceMethod(viewCls,sel,next,method_getTypeEncoding(m));
+        }
+    }
 }
 static void installSafariGS(void){
-    static BOOL capReady=NO,tabTbReady=NO;static id listener;
-    if(capReady && tabTbReady)return;
+    static BOOL capReady=NO,tabTbReady=NO,navVCReady=NO,tgVCReady=NO,capViewReady=NO;static id listener;
+    if(capReady && tabTbReady && navVCReady && tgVCReady && capViewReady)return;
     Class capCls=NSClassFromString(@"SFCapsuleCollectionView");
+    Class capViewCls=NSClassFromString(@"SFCapsuleView");
     Class tabTbCls=NSClassFromString(@"TabOverviewToolbar");
+    Class navVCCls=NSClassFromString(@"CapsuleNavigationBarViewController");
+    Class tgVCCls=NSClassFromString(@"TabGroupSwitcherViewController");
     if(capCls && !capReady){
         capReady=YES;
         hookSafariCapsuleTouchGS(capCls);
@@ -415,13 +478,25 @@ static void installSafariGS(void){
         afterLayoutGS(capCls,NSSelectorFromString(@"_updateCapsuleAlpha"),^(id v){gsSafariCapsuleLayoutGS(v);});
         afterLayoutGS(capCls,NSSelectorFromString(@"_updateTrailingCapsule"),^(id v){gsSafariCapsuleLayoutGS(v);});
     }
+    if(capViewCls && !capViewReady){
+        capViewReady=YES;
+        hookSafariCapsuleViewGS(capViewCls);
+    }
     if(tabTbCls && !tabTbReady){
         tabTbReady=YES;
         hookTintLockGS(tabTbCls);
         afterLayoutGS(tabTbCls,@selector(layoutSubviews),^(id v){gsSafariTabOverviewToolbarGS(v);});
         afterLayoutGS(tabTbCls,@selector(didMoveToWindow),^(id v){gsSafariTabOverviewToolbarGS(v);});
     }
-    if(capReady && tabTbReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
+    if(navVCCls && !navVCReady){
+        navVCReady=YES;
+        hookSafariPreviewClassGS(navVCCls);
+    }
+    if(tgVCCls && !tgVCReady){
+        tgVCReady=YES;
+        hookSafariPreviewClassGS(tgVCCls);
+    }
+    if(capReady && tabTbReady && navVCReady && tgVCReady && capViewReady){if(listener){[NSNotificationCenter.defaultCenter removeObserver:listener];listener=nil;}return;}
     if(!listener)listener=[NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){dispatch_async(dispatch_get_main_queue(),^{installSafariGS();});}];
 }
 static BOOL gsIsHardExcludedBundleGS(NSString *bid){
@@ -442,7 +517,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.35 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.36 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
