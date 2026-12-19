@@ -9,7 +9,7 @@ static void GSField(UITextField *field);
 static void gsSearchMarkSuppressedGS(UIView *v){
     if(!v)return;
     if(objc_getAssociatedObject(v,&gsSearchSuppressedKey)==nil){
-        gsSearchMarkSuppressedGS(v);
+        objc_setAssociatedObject(v,&gsSearchSuppressedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         gGSSearchSuppressedCount++;
     }
 }
