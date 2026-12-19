@@ -151,12 +151,44 @@ static BOOL gsSafariPointInsideGS(UIView *cv,CGPoint point,UIEvent *event){
     if(cap && cap.window && !cap.hidden && cap.alpha>0.1 && CGRectContainsPoint(cap.frame,point))return YES;
     return NO;
 }
+static BOOL gsSafariIsTabGroupSwitcherGS(UIView *cv){
+    if(!cv)return NO;
+    Class cvCls=NSClassFromString(@"SFCapsuleCollectionView");
+    UIView *p=cv.superview;
+    for(int i=0;i<6 && p;i++,p=p.superview){
+        NSString *cn=NSStringFromClass(p.class);
+        if([cn containsString:@"TabGroupSwitcher"])return YES;
+        if(cvCls && [p isKindOfClass:cvCls]){
+            UIView *alt=gsSafariIvarGS(p,"_alternateToolbarContentView");
+            if(alt && (cv==alt || [cv isDescendantOfView:alt]))return YES;
+        }
+    }
+    if([cv respondsToSelector:@selector(dataSource)]){
+        id ds=((id(*)(id,SEL))objc_msgSend)(cv,@selector(dataSource));
+        if(ds && [NSStringFromClass([ds class]) containsString:@"TabGroupSwitcher"])return YES;
+    }
+    if([cv respondsToSelector:@selector(delegate)]){
+        id dl=((id(*)(id,SEL))objc_msgSend)(cv,@selector(delegate));
+        if(dl && [NSStringFromClass([dl class]) containsString:@"TabGroupSwitcher"])return YES;
+    }
+    return NO;
+}
 static CGRect gsSafariSelectedCapsuleFrameGS(UIView *cv,CGRect origFrame){
     if(!cv || !GSOn(@"Navigation"))return origFrame;
+    if(gsSafariIsTabGroupSwitcherGS(cv))return origFrame;
     GSSafariCapsuleState *state=objc_getAssociatedObject(cv,&safariStateKey);
     if(!state || !state.barHost || !state.barHost.window || state.barHost.hidden || state.barHost.alpha<=0.1)return origFrame;
+    BOOL showingAlt=[cv respondsToSelector:@selector(isShowingAlternateToolbarContent)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(isShowingAlternateToolbarContent)):NO;
+    BOOL itemsHidden=[cv respondsToSelector:@selector(itemsAreHidden)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(itemsAreHidden)):NO;
+    BOOL isMin=[cv respondsToSelector:@selector(selectedItemIsMinimized)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(selectedItemIsMinimized)):NO;
+    BOOL isTop=[cv respondsToSelector:@selector(_layoutStyleIsTop)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(_layoutStyleIsTop)):NO;
+    double kbH=[cv respondsToSelector:@selector(_keyboardHeight)]?((double(*)(id,SEL))objc_msgSend)(cv,@selector(_keyboardHeight)):0.0;
+    long long selState=[cv respondsToSelector:@selector(selectedItemState)]?((long long(*)(id,SEL))objc_msgSend)(cv,@selector(selectedItemState)):0;
+    UIView *tbView=[cv respondsToSelector:@selector(toolbar)]?((UIView *(*)(id,SEL))objc_msgSend)(cv,@selector(toolbar)):nil;
+    BOOL isTabOverviewTb=(tbView && [tbView isKindOfClass:NSClassFromString(@"TabOverviewToolbar")]);
+    if(showingAlt || itemsHidden || isMin || isTop || isTabOverviewTb || kbH>10.0 || selState==2)return origFrame;
     UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
-    if(cap && cap.window && !cap.hidden && cap.alpha>0.1 && navRectGS(cap.frame))return cap.frame;
+    if(cap && cap.window && !cap.hidden && cap.alpha>0.1 && CGAffineTransformIsIdentity(cap.transform) && navRectGS(cap.frame))return cap.frame;
     return origFrame;
 }
 static UIView *gsSafariHitTestCapsuleFrameGS(UIView *cv,CGPoint point){
@@ -172,23 +204,6 @@ static BOOL gsSafariShouldIgnoreTouchGS(UIView *cv,UITouch *touch){
     GSSafariCapsuleState *state=objc_getAssociatedObject(cv,&safariStateKey);
     if(!state || !state.barHost || state.barHost.alpha<0.1)return NO;
     return touch.view && [touch.view isDescendantOfView:state.barHost];
-}
-static BOOL gsSafariIsTabGroupSwitcherGS(UIView *cv){
-    if(!cv)return NO;
-    UIView *p=cv.superview;
-    for(int i=0;i<4 && p;i++,p=p.superview){
-        NSString *cn=NSStringFromClass(p.class);
-        if([cn containsString:@"TabGroupSwitcher"])return YES;
-    }
-    if([cv respondsToSelector:@selector(dataSource)]){
-        id ds=((id(*)(id,SEL))objc_msgSend)(cv,@selector(dataSource));
-        if(ds && [NSStringFromClass([ds class]) containsString:@"TabGroupSwitcher"])return YES;
-    }
-    if([cv respondsToSelector:@selector(delegate)]){
-        id dl=((id(*)(id,SEL))objc_msgSend)(cv,@selector(delegate));
-        if(dl && [NSStringFromClass([dl class]) containsString:@"TabGroupSwitcher"])return YES;
-    }
-    return NO;
 }
 static BOOL gsSafariIsCustomBarActiveGS(UIView *cv){
     if(!cv || !cv.window || !GSOn(@"Navigation"))return NO;
@@ -416,24 +431,46 @@ static void gsSafariHideSideCapsuleGS(UIView *c,BOOL hide){
         c.userInteractionEnabled=YES;
     }
 }
-static void gsSafariCollectCapsulesGS(UIView *v,Class capCls,UIView *skipView,NSInteger depth,NSMutableArray<UIView *> *out){
-    if(!v || !capCls || depth<=0 || v==skipView)return;
+static void gsSafariCollectCapsulesGS(UIView *v,UIView *rootCV,Class targetCls,Class cvCls,UIView *skip1,UIView *skip2,NSInteger depth,NSMutableArray<UIView *> *out){
+    if(!v || !targetCls || depth<=0 || v==skip1 || v==skip2)return;
     for(UIView *sub in v.subviews){
-        if(sub==skipView)continue;
-        if([sub isKindOfClass:capCls]){
+        if(sub==skip1 || sub==skip2)continue;
+        if(cvCls && sub!=rootCV && [sub isKindOfClass:cvCls])continue;
+        if([NSStringFromClass(sub.class) containsString:@"TabGroupSwitcher"])continue;
+        if([sub isKindOfClass:targetCls]){
             if(![out containsObject:sub])[out addObject:sub];
         }else if(depth>1){
-            gsSafariCollectCapsulesGS(sub,capCls,skipView,depth-1,out);
+            gsSafariCollectCapsulesGS(sub,rootCV,targetCls,cvCls,skip1,skip2,depth-1,out);
         }
     }
+}
+static UIView *gsSafariFindNestedCVGS(UIView *v,Class cvCls,NSInteger depth){
+    if(!v || !cvCls || depth<=0)return nil;
+    if([v isKindOfClass:cvCls])return v;
+    for(UIView *sub in v.subviews){
+        UIView *found=gsSafariFindNestedCVGS(sub,cvCls,depth-1);
+        if(found)return found;
+    }
+    return nil;
+}
+static void gsSafariStripGeomAnimsGS(UIView *v){
+    if(!v)return;
+    CALayer *ly=v.layer;
+    [ly removeAnimationForKey:@"position"];
+    [ly removeAnimationForKey:@"bounds"];
+    [ly removeAnimationForKey:@"bounds.origin"];
+    [ly removeAnimationForKey:@"bounds.size"];
 }
 static void gsSafariSyncSideCapsulesGS(UIView *cv,GSSafariCapsuleState *state,UIView *selectedCap,BOOL hideOthers,BOOL styleSelected){
     if(!cv)return;
     Class capCls=NSClassFromString(@"SFCapsuleView");
+    Class cvCls=NSClassFromString(@"SFCapsuleCollectionView");
     Class actCls=NSClassFromString(@"SFCapsuleCollectionActionView");
+    UIView *altView=gsSafariIvarGS(cv,"_alternateToolbarContentView");
+    UIView *skip1=state?state.barHost:nil;
     NSMutableArray<UIView *> *caps=[NSMutableArray array];
     if(selectedCap)[caps addObject:selectedCap];
-    if(capCls)gsSafariCollectCapsulesGS(cv,capCls,state?state.barHost:nil,4,caps);
+    if(capCls)gsSafariCollectCapsulesGS(cv,cv,capCls,cvCls,skip1,altView,4,caps);
     if([cv respondsToSelector:@selector(items)]){
         NSArray *itemObjs=((NSArray *(*)(id,SEL))objc_msgSend)(cv,@selector(items));
         if([itemObjs isKindOfClass:NSArray.class]){
@@ -472,7 +509,7 @@ static void gsSafariSyncSideCapsulesGS(UIView *cv,GSSafariCapsuleState *state,UI
         }
         if(actCls){
             NSMutableArray<UIView *> *acts=[NSMutableArray array];
-            gsSafariCollectCapsulesGS(cv,actCls,state?state.barHost:nil,4,acts);
+            gsSafariCollectCapsulesGS(cv,cv,actCls,cvCls,skip1,altView,4,acts);
             for(UIView *a in acts){
                 gsSafariLockAlphaGS(a,hideOthers);
                 a.userInteractionEnabled=!hideOthers;
@@ -483,6 +520,7 @@ static void gsSafariSyncSideCapsulesGS(UIView *cv,GSSafariCapsuleState *state,UI
 static void gsSafariRestoreCapsuleGS(UIView *cv,GSSafariCapsuleState *state){
     UIView *backdrop=gsSafariIvarGS(cv,"_toolbarBackdropView");
     UIView *sep=gsSafariIvarGS(cv,"_bottomSeparator");
+    UIView *altView=gsSafariIvarGS(cv,"_alternateToolbarContentView");
     UIView *tb=[cv respondsToSelector:@selector(toolbar)]?((UIView *(*)(id,SEL))objc_msgSend)(cv,@selector(toolbar)):nil;
     [UIView performWithoutAnimation:^{
         gsSafariLockAlphaGS(backdrop,NO);
@@ -502,10 +540,11 @@ static void gsSafariRestoreCapsuleGS(UIView *cv,GSSafariCapsuleState *state){
     gsSafariHideExtraButtonsGS(state);
     gsSafariSyncSideCapsulesGS(cv,state,nil,NO,NO);
     Class capCls=NSClassFromString(@"SFCapsuleView");
+    Class cvCls=NSClassFromString(@"SFCapsuleCollectionView");
     NSMutableArray<UIView *> *caps=[NSMutableArray array];
     UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
     if(cap)[caps addObject:cap];
-    if(capCls)gsSafariCollectCapsulesGS(cv,capCls,state?state.barHost:nil,3,caps);
+    if(capCls)gsSafariCollectCapsulesGS(cv,cv,capCls,cvCls,state?state.barHost:nil,altView,3,caps);
     for(UIView *c in caps)gsSafariStyleCapsuleViewGS(c,NO);
 }
 static void gsSafariRebuildMenusGS(GSSafariCapsuleState *state){
@@ -546,6 +585,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     UIToolbar *tb=isUIToolbar?(UIToolbar *)tbView:nil;
     if(isTabOverviewTb)gsSafariTabOverviewToolbarGS(tbView);
     BOOL showingAlt=[cv respondsToSelector:@selector(isShowingAlternateToolbarContent)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(isShowingAlternateToolbarContent)):NO;
+    BOOL itemsHidden=[cv respondsToSelector:@selector(itemsAreHidden)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(itemsAreHidden)):NO;
     BOOL isMin=[cv respondsToSelector:@selector(selectedItemIsMinimized)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(selectedItemIsMinimized)):NO;
     BOOL isTop=[cv respondsToSelector:@selector(_layoutStyleIsTop)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(_layoutStyleIsTop)):NO;
     double kbH=[cv respondsToSelector:@selector(_keyboardHeight)]?((double(*)(id,SEL))objc_msgSend)(cv,@selector(_keyboardHeight)):0.0;
@@ -560,7 +600,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     BOOL isTabGroupSwitcher=gsSafariIsTabGroupSwitcherGS(cv);
     BOOL isPortraitPhone=(cv.bounds.size.width>=300.0 && cv.bounds.size.width<520.0 &&
                           cv.window.bounds.size.height>cv.window.bounds.size.width);
-    BOOL threePiece=(!isTabGroupSwitcher && isPortraitPhone && !isTop && !showingAlt && !isMin && !focused && cap!=nil && isUIToolbar && !isTabOverviewTb && cv.bounds.size.height>=70.0);
+    BOOL threePiece=(!isTabGroupSwitcher && isPortraitPhone && !isTop && !showingAlt && !itemsHidden && !isMin && !focused && cap!=nil && isUIToolbar && !isTabOverviewTb && cv.bounds.size.height>=70.0);
 
     // Always remove native white bottom backdrop when in portrait bottom Safari bar or TabOverview.
     [UIView performWithoutAnimation:^{
@@ -580,7 +620,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         // In portrait bottom-bar mode, BrowserToolbar is owned by our custom glass bar and MUST stay
         // alpha-locked at 0 during Tab Overview / alternate toolbar / keyboard / minimized transitions
         // so native Safari toolbar buttons never flash over TabOverviewToolbar.
-        BOOL keepTbHidden=(isTabOverviewTb || isMin || showingAlt || focused || (!isTabGroupSwitcher && isPortraitPhone && !isTop && isUIToolbar));
+        BOOL keepTbHidden=(isTabOverviewTb || isMin || showingAlt || itemsHidden || focused || (!isTabGroupSwitcher && isPortraitPhone && !isTop && isUIToolbar));
         [UIView performWithoutAnimation:^{
             if(tb){
                 if(keepTbHidden){
@@ -592,6 +632,15 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
                 }
             }
             if(state.barHost)state.barHost.alpha=0.0;
+            // When leaving browsing mode into Tab Overview, recenter active capsule if it still carries
+            // our right-shifted threePiece origin so it never slides past the right screen edge.
+            if(!isTabGroupSwitcher && isPortraitPhone && !isTop && cap && (showingAlt || isTabOverviewTb || itemsHidden)){
+                CGFloat W=cv.bounds.size.width;
+                if(W>100.0 && (CGRectGetMaxX(cap.frame)>W-4.0 || (cap.bounds.size.width>W*0.7 && fabs(cap.center.x-W*0.5)>6.0))){
+                    gsSafariStripGeomAnimsGS(cap);
+                    cap.center=CGPointMake(W*0.5,cap.center.y);
+                }
+            }
         }];
         if(tb && !keepTbHidden)toolbarGS(tb);
         gsSafariUpdateCircleButtonGS(state.leftButton,NO,NO,CGRectZero);
@@ -602,6 +651,13 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         // only keep adjacent browsing peek/trailing capsules hidden in portrait bottom-bar browsing mode.
         BOOL hideSideInNonThree=(!isTabGroupSwitcher && isPortraitPhone && !isTop);
         gsSafariSyncSideCapsulesGS(cv,state,cap,hideSideInNonThree,YES);
+        // Immediately style any nested TabGroupSwitcher SFCapsuleCollectionView inside _alternateToolbarContentView
+        // so Private / N Tabs pills appear on frame 0 with zero delay.
+        if(!isTabGroupSwitcher && (showingAlt || isTabOverviewTb)){
+            UIView *altView=gsSafariIvarGS(cv,"_alternateToolbarContentView");
+            UIView *innerCV=gsSafariFindNestedCVGS(altView,NSClassFromString(@"SFCapsuleCollectionView"),4);
+            if(innerCV && innerCV!=cv)gsSafariCapsuleLayoutGS(innerCV);
+        }
         return;
     }
 
@@ -761,10 +817,24 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
 
     state.adjusting=YES;
     [UIView performWithoutAnimation:^{
-        CGRect cur=cap.frame;
-        if(fabs(cur.origin.x-capF.origin.x)>0.5 || fabs(cur.origin.y-capF.origin.y)>0.5 ||
-           fabs(cur.size.width-capF.size.width)>0.5 || fabs(cur.size.height-capF.size.height)>0.5){
-            cap.frame=capF;
+        gsSafariStripGeomAnimsGS(cap);
+        if(CGAffineTransformIsIdentity(cap.transform)){
+            CGRect cur=cap.frame;
+            if(fabs(cur.origin.x-capF.origin.x)>0.5 || fabs(cur.origin.y-capF.origin.y)>0.5 ||
+               fabs(cur.size.width-capF.size.width)>0.5 || fabs(cur.size.height-capF.size.height)>0.5){
+                cap.frame=capF;
+                [cap setNeedsLayout];
+            }
+        }else{
+            CGRect nb=CGRectMake(0.0,0.0,capF.size.width,capF.size.height);
+            CGPoint nc=CGPointMake(CGRectGetMidX(capF),CGRectGetMidY(capF));
+            if(fabs(cap.bounds.size.width-nb.size.width)>0.5 || fabs(cap.bounds.size.height-nb.size.height)>0.5){
+                cap.bounds=nb;
+                [cap setNeedsLayout];
+            }
+            if(fabs(cap.center.x-nc.x)>0.5 || fabs(cap.center.y-nc.y)>0.5){
+                cap.center=nc;
+            }
         }
     }];
     state.adjusting=NO;

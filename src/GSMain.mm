@@ -356,21 +356,17 @@ static void hookSafariCapsuleTouchGS(Class capCls){
             class_replaceMethod(capCls,recSel,next,method_getTypeEncoding(m));
         }
     }
-    SEL frmNames[2]={@selector(selectedCapsuleFrame),@selector(_selectedCapsuleFrame)};
-    NSString *frmKeys[2]={@"selectedCapsuleFrame",@"_selectedCapsuleFrame"};
-    for(int i=0;i<2;i++){
-        if(![keys containsObject:frmKeys[i]]){
-            Method m=class_getInstanceMethod(capCls,frmNames[i]);
-            if(m && method_getNumberOfArguments(m)==2){
-                [keys addObject:frmKeys[i]];
-                IMP orig=method_getImplementation(m);
-                SEL s=frmNames[i];
-                IMP next=imp_implementationWithBlock(^CGRect(UIView *selfV){
-                    CGRect r=((CGRect(*)(id,SEL))orig)(selfV,s);
-                    return gsSafariSelectedCapsuleFrameGS(selfV,r);
-                });
-                class_replaceMethod(capCls,s,next,method_getTypeEncoding(m));
-            }
+    SEL frmSel=@selector(selectedCapsuleFrame);
+    if(![keys containsObject:@"selectedCapsuleFrame"]){
+        Method m=class_getInstanceMethod(capCls,frmSel);
+        if(m && method_getNumberOfArguments(m)==2){
+            [keys addObject:@"selectedCapsuleFrame"];
+            IMP orig=method_getImplementation(m);
+            IMP next=imp_implementationWithBlock(^CGRect(UIView *selfV){
+                CGRect r=((CGRect(*)(id,SEL))orig)(selfV,frmSel);
+                return gsSafariSelectedCapsuleFrameGS(selfV,r);
+            });
+            class_replaceMethod(capCls,frmSel,next,method_getTypeEncoding(m));
         }
     }
     SEL capHitSel=@selector(hitTest:forCapsuleFrameWithEvent:);
@@ -477,6 +473,7 @@ static void installSafariGS(void){
         afterLayoutGS(capCls,@selector(safeAreaInsetsDidChange),^(id v){gsSafariCapsuleLayoutGS(v);});
         afterLayoutGS(capCls,NSSelectorFromString(@"_updateCapsuleAlpha"),^(id v){gsSafariCapsuleLayoutGS(v);});
         afterLayoutGS(capCls,NSSelectorFromString(@"_updateTrailingCapsule"),^(id v){gsSafariCapsuleLayoutGS(v);});
+        afterLayoutGS(capCls,NSSelectorFromString(@"installAlternateToolbarContentIfNeeded"),^(id v){gsSafariCapsuleLayoutGS(v);});
     }
     if(capViewCls && !capViewReady){
         capViewReady=YES;
@@ -517,7 +514,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.36 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.37 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
