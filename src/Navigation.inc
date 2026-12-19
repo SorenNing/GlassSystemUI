@@ -296,11 +296,13 @@ static GSUNavPillsHost *ensureNavPillsHostGS(UINavigationBar *bar,GSUNavState *s
             NSUInteger bgIdx=barBg?[bar.subviews indexOfObjectIdenticalTo:barBg]:NSNotFound;
             NSUInteger minCvIdx=NSNotFound;
             UIView *minCv=nil;
-            [bar.subviews enumerateObjectsUsingBlock:^(UIView *s,NSUInteger idx,__unused BOOL *stop){
-                if([s isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")] && minCvIdx==NSNotFound){
-                    minCvIdx=idx;minCv=s;
+            NSArray<UIView *> *subs=bar.subviews;
+            for(NSUInteger idx=0;idx<subs.count;idx++){
+                UIView *s=subs[idx];
+                if([s isKindOfClass:NSClassFromString(@"_UINavigationBarContentView")]){
+                    minCvIdx=idx;minCv=s;break;
                 }
-            }];
+            }
             if(minCv && hIdx>minCvIdx){
                 [bar insertSubview:host belowSubview:minCv];
             }else if(bgIdx!=NSNotFound && hIdx<bgIdx){
