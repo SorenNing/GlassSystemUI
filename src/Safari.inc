@@ -36,6 +36,7 @@ static void gsSafariLockAlphaGS(UIView *v,BOOL lock){
                 class_replaceMethod(cls,sel,next,method_getTypeEncoding(m));
             }
         }
+        [v.layer removeAnimationForKey:@"opacity"];
         if(v.alpha>0.01)v.alpha=0.0;
     }else{
         if(v.alpha<0.99)v.alpha=1.0;
@@ -73,11 +74,14 @@ static NSHashTable<UIView *> *safariManagedGS(void){
 @property(nonatomic,weak) UIView *collectionView;
 @property(nonatomic,strong) GSSafariBarHost *barHost;
 @property(nonatomic,strong) UIButton *leftButton;
+@property(nonatomic,strong) UIButton *forwardButton;
 @property(nonatomic,strong) UIButton *rightButton;
 @property(nonatomic,strong) NSMutableArray<UIButton *> *extraButtons;
 @property(nonatomic,weak) UIView *leftSource;
+@property(nonatomic,weak) UIView *forwardSource;
 @property(nonatomic,weak) UIView *rightSource;
 @property(nonatomic,weak) UIBarButtonItem *leftItem;
+@property(nonatomic,weak) UIBarButtonItem *forwardItem;
 @property(nonatomic,weak) UIBarButtonItem *rightItem;
 @property(nonatomic,copy) NSArray<UIBarButtonItem *> *extraItems;
 @property(nonatomic,copy) NSArray<UIView *> *extraSources;
@@ -261,15 +265,15 @@ static UIImage *gsSafariExtractExtraImageGS(UIView *src,UIBarButtonItem *item,NS
     UIImage *raw=item.image ?: gsSafariFindImageInViewGS(src,4);
     if(raw){
         if([raw respondsToSelector:@selector(isSymbolImage)] && raw.isSymbolImage){
-            UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
+            UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightMedium];
             UIImage *sized=[raw imageByApplyingSymbolConfiguration:cfg];
             if(sized)raw=sized;
         }
         return [raw imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     }
-    NSArray<NSString *> *fallbacks=@[@"chevron.forward",@"square.and.arrow.up",@"book",@"ellipsis"];
+    NSArray<NSString *> *fallbacks=@[@"square.and.arrow.up",@"book",@"ellipsis",@"arrow.down.circle"];
     NSString *sym=(idx<fallbacks.count)?fallbacks[idx]:@"ellipsis";
-    UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
+    UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightMedium];
     return [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }
 static UIButton *gsSafariMakeCircleButtonGS(NSString *symbolName,void (^onTap)(void)){
@@ -346,9 +350,18 @@ static void gsSafariRestoreCapsuleGS(UIView *cv,GSSafariCapsuleState *state){
     [UIView performWithoutAnimation:^{
         gsSafariLockAlphaGS(backdrop,NO);
         gsSafariLockAlphaGS(sep,NO);
-        if(tb){tb.alpha=1.0;tb.userInteractionEnabled=YES;}
+        if(tb){gsSafariLockAlphaGS(tb,NO);tb.userInteractionEnabled=YES;}
+        for(UIView *sub in cv.subviews){
+            if([sub isKindOfClass:UIToolbar.class] && gsSafariIsAlphaLockedGS(sub)){
+                gsSafariLockAlphaGS(sub,NO);
+                sub.userInteractionEnabled=YES;
+            }
+        }
         if(state.barHost)state.barHost.alpha=0.0;
     }];
+    gsSafariUpdateCircleButtonGS(state.leftButton,NO,NO,CGRectZero);
+    gsSafariUpdateCircleButtonGS(state.forwardButton,NO,NO,CGRectZero);
+    gsSafariUpdateCircleButtonGS(state.rightButton,NO,NO,CGRectZero);
     gsSafariHideExtraButtonsGS(state);
     UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
     if(cap)gsSafariStyleCapsuleViewGS(cap,NO);
@@ -361,6 +374,10 @@ static void gsSafariRebuildMenusGS(GSSafariCapsuleState *state){
     if(state.leftButton && state.leftButton.menu!=state.leftItem.menu){
         state.leftButton.menu=state.leftItem.menu;
         state.leftButton.showsMenuAsPrimaryAction=NO;
+    }
+    if(state.forwardButton && state.forwardButton.menu!=state.forwardItem.menu){
+        state.forwardButton.menu=state.forwardItem.menu;
+        state.forwardButton.showsMenuAsPrimaryAction=NO;
     }
 }
 static void gsSafariCapsuleLayoutGS(UIView *cv){
@@ -406,17 +423,28 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     [UIView performWithoutAnimation:^{
         gsSafariLockAlphaGS(backdrop,YES);
         gsSafariLockAlphaGS(sep,YES);
+        if(isPortraitPhone && !isTop){
+            for(UIView *sub in cv.subviews){
+                if([sub isKindOfClass:UIToolbar.class] && ![sub isKindOfClass:NSClassFromString(@"TabOverviewToolbar")]){
+                    gsSafariLockAlphaGS(sub,YES);
+                    sub.userInteractionEnabled=NO;
+                }
+            }
+        }
     }];
 
     if(!threePiece){
-        BOOL keepTbHidden=(isTabOverviewTb || isMin);
+        // In portrait bottom-bar mode, BrowserToolbar is owned by our custom glass bar and MUST stay
+        // alpha-locked at 0 during Tab Overview / alternate toolbar / keyboard / minimized transitions
+        // so native Safari toolbar buttons never flash over TabOverviewToolbar.
+        BOOL keepTbHidden=(isTabOverviewTb || isMin || showingAlt || focused || (isPortraitPhone && !isTop && isUIToolbar));
         [UIView performWithoutAnimation:^{
             if(tb){
                 if(keepTbHidden){
-                    if(tb.alpha>0.01)tb.alpha=0.0;
+                    gsSafariLockAlphaGS(tb,YES);
                     tb.userInteractionEnabled=NO;
                 }else{
-                    tb.alpha=1.0;
+                    gsSafariLockAlphaGS(tb,NO);
                     tb.userInteractionEnabled=YES;
                 }
             }
@@ -424,6 +452,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         }];
         if(tb && !keepTbHidden)toolbarGS(tb);
         gsSafariUpdateCircleButtonGS(state.leftButton,NO,NO,CGRectZero);
+        gsSafariUpdateCircleButtonGS(state.forwardButton,NO,NO,CGRectZero);
         gsSafariUpdateCircleButtonGS(state.rightButton,NO,NO,CGRectZero);
         gsSafariHideExtraButtonsGS(state);
         if([cv respondsToSelector:@selector(numberOfItems)] && [cv respondsToSelector:@selector(viewForItemAtIndex:)]){
@@ -444,19 +473,31 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     NSMutableArray<UIBarButtonItem *> *items=[NSMutableArray array];
     gsSafariCollectToolbarButtonsGS(tb,btns);
     gsSafariCollectToolbarItemsGS(tb,items);
-    if(btns.count>=2){
-        state.leftSource=btns.firstObject;
+    if(btns.count>=3){
+        state.leftSource=btns[0];
+        state.forwardSource=btns[1];
         state.rightSource=btns.lastObject;
-        state.extraSources=(btns.count>2)?[btns subarrayWithRange:NSMakeRange(1,btns.count-2)]:@[];
+        state.extraSources=(btns.count>3)?[btns subarrayWithRange:NSMakeRange(2,btns.count-3)]:@[];
+    }else if(btns.count==2){
+        state.leftSource=btns.firstObject;
+        state.forwardSource=nil;
+        state.rightSource=btns.lastObject;
+        state.extraSources=@[];
     }
-    if(items.count>=2){
-        state.leftItem=items.firstObject;
+    if(items.count>=3){
+        state.leftItem=items[0];
+        state.forwardItem=items[1];
         state.rightItem=items.lastObject;
-        state.extraItems=(items.count>2)?[items subarrayWithRange:NSMakeRange(1,items.count-2)]:@[];
+        state.extraItems=(items.count>3)?[items subarrayWithRange:NSMakeRange(2,items.count-3)]:@[];
+    }else if(items.count==2){
+        state.leftItem=items.firstObject;
+        state.forwardItem=nil;
+        state.rightItem=items.lastObject;
+        state.extraItems=@[];
     }
 
     [UIView performWithoutAnimation:^{
-        if(tb){tb.alpha=0.0;tb.userInteractionEnabled=NO;}
+        if(tb){gsSafariLockAlphaGS(tb,YES);tb.userInteractionEnabled=NO;}
         if(cv.clipsToBounds)cv.clipsToBounds=NO;
     }];
 
@@ -480,6 +521,14 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         });
         [state.barHost addSubview:state.leftButton];
     }
+    if(!state.forwardButton){
+        __weak GSSafariCapsuleState *weakSt=state;
+        state.forwardButton=gsSafariMakeCircleButtonGS(@"chevron.forward",^{
+            GSSafariCapsuleState *st=weakSt;if(!st)return;
+            gsSafariTriggerActionGS(st.forwardSource,st.forwardItem);
+        });
+        [state.barHost addSubview:state.forwardButton];
+    }
     if(!state.rightButton){
         __weak GSSafariCapsuleState *weakSt=state;
         state.rightButton=gsSafariMakeCircleButtonGS(@"square.on.square",^{
@@ -490,31 +539,38 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     }
 
     // Two-row layout per user request:
-    // - Lower row: remaining BrowserToolbar buttons (Forward / Share / Bookmarks / etc.) as circular glass buttons
-    // - Upper row: elevated 3-piece bar (Back + URL Capsule + Tabs) right above the lower row
+    // - Upper row: Back (<) + Forward (>) + shortened URL Capsule + Tabs
+    // - Lower row: enlarged remaining BrowserToolbar buttons (Share / Downloads / More)
+    BOOL hasForward=(state.forwardSource!=nil || state.forwardItem!=nil);
     NSUInteger extraCount=MAX(state.extraSources.count,state.extraItems.count);
     if(extraCount>6)extraCount=6;
     CGFloat W=cv.bounds.size.width;
     CGFloat H=cv.bounds.size.height;
     CGFloat safeB=cv.safeAreaInsets.bottom;
     CGFloat btnSize=44.0;
-    CGFloat sideM=16.0;
-    CGFloat gap=10.0;
-    CGFloat subSize=36.0;
+    CGFloat sideM=(W<390.0)?10.0:14.0;
+    CGFloat pairGap=(W<390.0)?6.0:8.0;
+    CGFloat gap=(W<390.0)?6.0:8.0;
+    CGFloat subSize=44.0;
     CGFloat subRowY=0.0;
     CGFloat topRowY=MAX(4.0,H-safeB-btnSize-8.0);
     if(extraCount>0){
-        CGFloat bottomPad=(safeB>=20.0)?MAX(16.0,safeB-18.0):8.0;
+        CGFloat bottomPad=(safeB>=20.0)?MAX(14.0,safeB-20.0):8.0;
         subRowY=H-bottomPad-subSize;
-        topRowY=subRowY-8.0-btnSize;
+        topRowY=subRowY-10.0-btnSize;
     }
     CGRect leftF=CGRectMake(sideM,topRowY,btnSize,btnSize);
     CGRect rightF=CGRectMake(W-sideM-btnSize,topRowY,btnSize,btnSize);
-    CGRect capF=CGRectMake(sideM+btnSize+gap,topRowY,MAX(120.0,W-2.0*(sideM+btnSize+gap)),btnSize);
+    CGRect fwdF=CGRectMake(sideM+btnSize+pairGap,topRowY,btnSize,btnSize);
+    CGFloat capX=hasForward?(CGRectGetMaxX(fwdF)+gap):(CGRectGetMaxX(leftF)+gap);
+    CGFloat capW=MAX(120.0,CGRectGetMinX(rightF)-gap-capX);
+    CGRect capF=CGRectMake(capX,topRowY,capW,btnSize);
 
     BOOL leftEn=gsSafariViewEnabledGS(state.leftSource,state.leftItem);
+    BOOL fwdEn=hasForward?gsSafariViewEnabledGS(state.forwardSource,state.forwardItem):NO;
     BOOL rightEn=gsSafariViewEnabledGS(state.rightSource,state.rightItem);
     gsSafariUpdateCircleButtonGS(state.leftButton,YES,leftEn,leftF);
+    gsSafariUpdateCircleButtonGS(state.forwardButton,hasForward,fwdEn,fwdF);
     gsSafariUpdateCircleButtonGS(state.rightButton,YES,rightEn,rightF);
 
     if(!state.extraButtons)state.extraButtons=[NSMutableArray array];
@@ -552,8 +608,10 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         CGFloat cx;
         if(extraCount==1){
             cx=W*0.5;
+        }else if(extraCount==2){
+            cx=(i==0)?(W*0.32):(W*0.68);
         }else{
-            CGFloat minCx=sideM+btnSize*0.5+14.0;
+            CGFloat minCx=(extraCount==3)?MAX(sideM+subSize*0.5+24.0,W*0.18):(sideM+subSize*0.5+10.0);
             CGFloat maxCx=W-minCx;
             if(maxCx<=minCx){minCx=sideM+subSize*0.5;maxCx=W-minCx;}
             cx=minCx+(maxCx-minCx)*((CGFloat)i/(CGFloat)(extraCount-1));

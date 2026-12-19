@@ -624,7 +624,11 @@ static UIColor *gsNavSegCapsuleColorGS(void){
     });
     return col;
 }
-static void gsNavStyleSegThumbViewGS(UIView *ind,BOOL isPrimary){
+static CGSize gsNavSegOuterSizeGS(UISegmentedControl *seg){
+    if(!seg || !navRectGS(seg.bounds))return CGSizeZero;
+    return CGSizeMake(ceil(seg.bounds.size.width+16.0),MAX(40.0,ceil(seg.bounds.size.height+8.0)));
+}
+static void gsNavStyleSegThumbViewGS(UIView *ind,UISegmentedControl *seg,CGSize outerSize,BOOL isPrimary){
     if(![ind isKindOfClass:UIView.class])return;
     static const NSInteger kSegThumbTag=7391401;
     [UIView performWithoutAnimation:^{
@@ -665,8 +669,38 @@ static void gsNavStyleSegThumbViewGS(UIView *ind,BOOL isPrimary){
         }else if(ind.subviews.firstObject!=cap){
             [ind sendSubviewToBack:cap];
         }
-        if(navRectGS(ind.bounds) && ind.bounds.size.width>=16.0 && ind.bounds.size.height>=14.0){
-            CGRect cf=CGRectInset(ind.bounds,-2.0,-3.0);
+        // Build an exact concentric pill inset uniformly from the outer GlassPlatter capsule
+        // (ignores UIKit's inflated 9-slice shadow padding on _selectionIndicatorView.bounds).
+        if(seg && navRectGS(seg.bounds) && seg.bounds.size.width>=40.0 && seg.bounds.size.height>=20.0 &&
+           outerSize.width>=40.0 && outerSize.height>=28.0 && seg.numberOfSegments>0){
+            CGFloat sw=seg.bounds.size.width;
+            CGFloat sh=seg.bounds.size.height;
+            CGFloat inset=4.0;
+            CGFloat capH=MAX(22.0,outerSize.height-2.0*inset);
+            CGFloat trackW=MAX(capH,outerSize.width-2.0*inset);
+            CGFloat extraHalf=(trackW-sw)*0.5;
+            CGPoint indCenterInSeg=(ind.superview==seg)?ind.center:
+                (ind.superview?[ind.superview convertPoint:ind.center toView:seg]:CGPointMake(sw*0.5,sh*0.5));
+            NSUInteger n=seg.numberOfSegments;
+            CGFloat segSlotW=sw/(CGFloat)n;
+            if(seg.apportionsSegmentWidthsByContent){
+                CGFloat bestDist=1e9;
+                for(UIView *sub in seg.subviews){
+                    if([NSStringFromClass(sub.class) isEqualToString:@"UISegment"] && navRectGS(sub.frame) && sub.frame.size.width>=16.0){
+                        CGFloat d=fabs(CGRectGetMidX(sub.frame)-indCenterInSeg.x);
+                        if(d<bestDist){bestDist=d;segSlotW=sub.frame.size.width;}
+                    }
+                }
+            }
+            CGFloat capW=MAX(capH,segSlotW*(trackW/sw));
+            if(capW>trackW)capW=trackW;
+            CGFloat normPos=MAX(-1.0,MIN(1.0,(indCenterInSeg.x/sw-0.5)*2.0));
+            CGFloat dx=(n>1)?(normPos*extraHalf):0.0;
+            CGFloat dy=sh*0.5-indCenterInSeg.y;
+            CGRect cf=CGRectMake(round(CGRectGetMidX(ind.bounds)+dx-capW*0.5),
+                                 round(CGRectGetMidY(ind.bounds)+dy-capH*0.5),
+                                 round(capW),
+                                 round(capH));
             if(!CGRectEqualToRect(cap.frame,cf))cap.frame=cf;
             CGFloat r=MIN(cf.size.width,cf.size.height)*0.5;
             if(fabs(cap.layer.cornerRadius-r)>0.25)cap.layer.cornerRadius=r;
@@ -680,9 +714,14 @@ static void gsNavStyleSegThumbViewGS(UIView *ind,BOOL isPrimary){
         [CATransaction commit];
     }];
 }
-static void gsNavClearSegmentedBgGS(UISegmentedControl *seg){
+static void gsNavClearSegmentedBgGS(UISegmentedControl *seg,CGSize outerSize){
     if(!seg)return;
+    if(outerSize.width<40.0 || outerSize.height<28.0)outerSize=gsNavSegOuterSizeGS(seg);
     seg.clipsToBounds=NO;
+    if(seg.superview && ([NSStringFromClass(seg.superview.class) containsString:@"Adaptor"] ||
+                         [NSStringFromClass(seg.superview.class) containsString:@"TitleControl"])){
+        seg.superview.clipsToBounds=NO;
+    }
     seg.backgroundColor=UIColor.clearColor;
     seg.layer.backgroundColor=UIColor.clearColor.CGColor;
     Ivar bdIv=class_getInstanceVariable(UISegmentedControl.class,"_backdropView");
@@ -703,10 +742,10 @@ static void gsNavClearSegmentedBgGS(UISegmentedControl *seg){
         }
     }
     if(!primary)primary=([selInd isKindOfClass:UIView.class]?selInd:([selImg isKindOfClass:UIView.class]?selImg:nil));
-    if(primary)gsNavStyleSegThumbViewGS(primary,YES);
+    if(primary)gsNavStyleSegThumbViewGS(primary,seg,outerSize,YES);
     for(UIView *ind in @[selInd ?: NSNull.null,selImg ?: NSNull.null,hlInd ?: NSNull.null,hlImg ?: NSNull.null]){
         if([ind isKindOfClass:UIView.class] && ind!=primary){
-            gsNavStyleSegThumbViewGS(ind,NO);
+            gsNavStyleSegThumbViewGS(ind,seg,outerSize,NO);
         }
     }
     for(UIView *sub in seg.subviews){
@@ -724,8 +763,8 @@ static void gsNavClearSegmentedBgGS(UISegmentedControl *seg){
                 UIView *sInd=sIndIv?object_getIvar(sub,sIndIv):nil;
                 UIView *sImg=sImgIv?object_getIvar(sub,sImgIv):nil;
                 UIView *sPri=([sInd isKindOfClass:UIView.class]?sInd:([sImg isKindOfClass:UIView.class]?sImg:nil));
-                if(sPri)gsNavStyleSegThumbViewGS(sPri,YES);
-                if([sImg isKindOfClass:UIView.class] && sImg!=sPri)gsNavStyleSegThumbViewGS(sImg,NO);
+                if(sPri)gsNavStyleSegThumbViewGS(sPri,seg,outerSize,YES);
+                if([sImg isKindOfClass:UIView.class] && sImg!=sPri)gsNavStyleSegThumbViewGS(sImg,seg,outerSize,NO);
             }
         }else if(([sub isKindOfClass:UIImageView.class] || [sub isKindOfClass:UIVisualEffectView.class] || [clsName containsString:@"Backdrop"]) &&
                  sub.bounds.size.width>=seg.bounds.size.width*0.7){
@@ -760,16 +799,16 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
     CGFloat effAlpha=btnChainAlpha;
     UISegmentedControl *segCtrl=gsNavFindSegmentedGS(btn,4);
     if(segCtrl){
-        gsNavClearSegmentedBgGS(segCtrl);
         effAlpha=MIN(btnChainAlpha,gsNavChainOpacityGS(segCtrl,bar,usePresentation));
         if(effAlpha<0.25){
+            gsNavClearSegmentedBgGS(segCtrl,CGSizeZero);
             if(entry.pill && entry.pill.alpha>0.0)[UIView performWithoutAnimation:^{entry.pill.alpha=0.0;}];
             return anyAnim;
         }
         if(navRectGS(segCtrl.bounds) && segCtrl.bounds.size.width>=40 && segCtrl.bounds.size.height>=20){
             CGRect r=gsNavConvertRectGS(segCtrl,segCtrl.bounds,pillsHost,usePresentation);
-            CGFloat targetH=MAX(42.0,ceil(r.size.height+10.0));
-            CGFloat targetW=ceil(r.size.width+20.0);
+            CGSize outerSz=gsNavSegOuterSizeGS(segCtrl);
+            CGFloat targetW=outerSz.width,targetH=outerSz.height;
             CGFloat cx=CGRectGetMidX(r),cy=CGRectGetMidY(r);
             CGFloat x=round(cx-targetW*0.5),y=round(cy-targetH*0.5);
             if(navRectGS(pillsHost.bounds)){
@@ -780,6 +819,9 @@ static BOOL updateNavButtonPillLiveGS(GSUNavButtonPlatter *entry,UINavigationBar
                 if(x+targetW>maxX)x=maxX-targetW;
             }
             frameInHost=CGRectMake(x,y,targetW,targetH);
+            gsNavClearSegmentedBgGS(segCtrl,CGSizeMake(targetW,targetH));
+        }else{
+            gsNavClearSegmentedBgGS(segCtrl,CGSizeZero);
         }
     }else{
         gsNavContentInHostGS(btn,bar,pillsHost,6,usePresentation,&boxInHost,&labelBox,&imageBox,&hasLabel,&hasNativeBg,&maxContentAlpha,&maxLabelAlpha,&maxImageAlpha,&anyAnim);
@@ -864,7 +906,7 @@ static void applyNavButtonGS(UIView *btn,UINavigationBar *bar,GSUNavState *state
     BOOL isPhotoOverlay=[btn isKindOfClass:NSClassFromString(@"PXCuratedLibraryOverlayButton")];
     UISegmentedControl *seg=gsNavFindSegmentedGS(btn,4);
     BOOL isSegmented=(seg!=nil);
-    if(isSegmented)gsNavClearSegmentedBgGS(seg);
+    if(isSegmented)gsNavClearSegmentedBgGS(seg,CGSizeZero);
     if(!isPhotoOverlay && !isSegmented)gsNavApplyLabelColorGS(btn,6);
     GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
     if(!pillsHost)return;
