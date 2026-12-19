@@ -18,26 +18,31 @@ static BOOL gsSafariIsAlphaLockedGS(UIView *v){
 static void gsSafariLockAlphaGS(UIView *v,BOOL lock){
     if(!v)return;
     BOOL wasLocked=gsSafariIsAlphaLockedGS(v);
+    if(!lock && !wasLocked)return;
+    if(lock && wasLocked){
+        if(v.layer.animationKeys.count>0)[v.layer removeAnimationForKey:@"opacity"];
+        if(v.alpha>0.01)v.alpha=0.0;
+        if(v.layer.opacity>0.01f)v.layer.opacity=0.0f;
+        return;
+    }
     objc_setAssociatedObject(v,&safariAlphaLockKey,lock?@YES:nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if(lock){
         Class cls=[v class];
         static char safariAlphaHooksKey;
-        NSMutableSet *keys=objc_getAssociatedObject(cls,&safariAlphaHooksKey);
-        if(!keys){keys=[NSMutableSet set];objc_setAssociatedObject(cls,&safariAlphaHooksKey,keys,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
-        if(![keys containsObject:@"safariSetAlpha:"]){
+        if(!objc_getAssociatedObject(cls,&safariAlphaHooksKey)){
+            objc_setAssociatedObject(cls,&safariAlphaHooksKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             SEL sel=@selector(setAlpha:);
             Method m=class_getInstanceMethod(cls,sel);
             if(m){
-                [keys addObject:@"safariSetAlpha:"];
                 IMP orig=method_getImplementation(m);
                 IMP next=imp_implementationWithBlock(^(UIView *selfV,CGFloat alpha){
-                    CGFloat out=gsSafariIsAlphaLockedGS(selfV)?0.0:alpha;
+                    CGFloat out=(alpha>0.001 && gsSafariIsAlphaLockedGS(selfV))?0.0:alpha;
                     ((void(*)(id,SEL,CGFloat))orig)(selfV,sel,out);
                 });
                 class_replaceMethod(cls,sel,next,method_getTypeEncoding(m));
             }
         }
-        [v.layer removeAnimationForKey:@"opacity"];
+        if(v.layer.animationKeys.count>0)[v.layer removeAnimationForKey:@"opacity"];
         if(v.alpha>0.01)v.alpha=0.0;
         if(v.layer.opacity>0.01f)v.layer.opacity=0.0f;
     }else if(wasLocked){
@@ -106,7 +111,7 @@ static NSHashTable<UIView *> *safariManagedGS(void){
 
 static void gsSafariSettingsChangedGS(void){
     for(UIView *v in safariManagedGS().allObjects){
-        if([v isKindOfClass:NSClassFromString(@"TabOverviewToolbar")])gsSafariTabOverviewToolbarGS(v);
+        if([v isKindOfClass:gsClsTabOverviewToolbarGS()])gsSafariTabOverviewToolbarGS(v);
         else gsSafariCapsuleLayoutGS(v);
     }
 }
@@ -153,11 +158,10 @@ static BOOL gsSafariPointInsideGS(UIView *cv,CGPoint point,UIEvent *event){
 }
 static BOOL gsSafariIsTabGroupSwitcherGS(UIView *cv){
     if(!cv)return NO;
-    Class cvCls=NSClassFromString(@"SFCapsuleCollectionView");
+    Class cvCls=gsClsCapsuleCollectionViewGS();
     UIView *p=cv.superview;
     for(int i=0;i<6 && p;i++,p=p.superview){
-        NSString *cn=NSStringFromClass(p.class);
-        if([cn containsString:@"TabGroupSwitcher"])return YES;
+        if(gsClassNameContainsGS(object_getClass(p),"TabGroupSwitcher"))return YES;
         if(cvCls && [p isKindOfClass:cvCls]){
             UIView *alt=gsSafariIvarGS(p,"_alternateToolbarContentView");
             if(alt && (cv==alt || [cv isDescendantOfView:alt]))return YES;
@@ -165,11 +169,11 @@ static BOOL gsSafariIsTabGroupSwitcherGS(UIView *cv){
     }
     if([cv respondsToSelector:@selector(dataSource)]){
         id ds=((id(*)(id,SEL))objc_msgSend)(cv,@selector(dataSource));
-        if(ds && [NSStringFromClass([ds class]) containsString:@"TabGroupSwitcher"])return YES;
+        if(ds && gsClassNameContainsGS(object_getClass(ds),"TabGroupSwitcher"))return YES;
     }
     if([cv respondsToSelector:@selector(delegate)]){
         id dl=((id(*)(id,SEL))objc_msgSend)(cv,@selector(delegate));
-        if(dl && [NSStringFromClass([dl class]) containsString:@"TabGroupSwitcher"])return YES;
+        if(dl && gsClassNameContainsGS(object_getClass(dl),"TabGroupSwitcher"))return YES;
     }
     return NO;
 }
@@ -185,7 +189,7 @@ static CGRect gsSafariSelectedCapsuleFrameGS(UIView *cv,CGRect origFrame){
     double kbH=[cv respondsToSelector:@selector(_keyboardHeight)]?((double(*)(id,SEL))objc_msgSend)(cv,@selector(_keyboardHeight)):0.0;
     long long selState=[cv respondsToSelector:@selector(selectedItemState)]?((long long(*)(id,SEL))objc_msgSend)(cv,@selector(selectedItemState)):0;
     UIView *tbView=[cv respondsToSelector:@selector(toolbar)]?((UIView *(*)(id,SEL))objc_msgSend)(cv,@selector(toolbar)):nil;
-    BOOL isTabOverviewTb=(tbView && [tbView isKindOfClass:NSClassFromString(@"TabOverviewToolbar")]);
+    BOOL isTabOverviewTb=(tbView && [tbView isKindOfClass:gsClsTabOverviewToolbarGS()]);
     if(showingAlt || itemsHidden || isMin || isTop || isTabOverviewTb || kbH>10.0 || selState==2)return origFrame;
     UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
     if(cap && cap.window && !cap.hidden && cap.alpha>0.1 && CGAffineTransformIsIdentity(cap.transform) && navRectGS(cap.frame))return cap.frame;
@@ -261,16 +265,16 @@ static void gsSafariCollectToolbarButtonsGS(UIToolbar *tb,NSMutableArray<UIView 
     if(!tb || ![tb isKindOfClass:UIToolbar.class])return;
     UIView *content=nil;
     for(UIView *s in tb.subviews){
-        if([s isKindOfClass:NSClassFromString(@"_UIToolbarContentView")]){content=s;break;}
+        if([s isKindOfClass:gsClsToolbarContentGS()]){content=s;break;}
     }
     if(!content)return;
     NSMutableArray<UIView *> *raw=[NSMutableArray array];
     for(UIView *s in content.subviews){
-        if([s isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")]){
+        if([s isKindOfClass:gsClsButtonBarStackGS()]){
             for(UIView *c in s.subviews){
                 if(!c.hidden && c.bounds.size.width>=12 && c.bounds.size.height>=12)[raw addObject:c];
             }
-        }else if(([s isKindOfClass:NSClassFromString(@"_UIButtonBarButton")] || [s isKindOfClass:UIControl.class]) &&
+        }else if(([s isKindOfClass:gsClsButtonBarButtonGS()] || [s isKindOfClass:UIControl.class]) &&
                  !s.hidden && s.bounds.size.width>=12 && s.bounds.size.height>=12){
             [raw addObject:s];
         }
@@ -351,17 +355,32 @@ static UIButton *gsSafariMakeCircleButtonGS(NSString *symbolName,void (^onTap)(v
 }
 static void gsSafariUpdateCircleButtonGS(UIButton *btn,BOOL visible,BOOL enabled,CGRect frame){
     if(!btn)return;
+    if(!visible){
+        BOOL hasPlatter=(objc_getAssociatedObject(btn,&gsPlatterKey)!=nil);
+        if(!btn.userInteractionEnabled && btn.alpha<0.01 && !hasPlatter)return;
+        [UIView performWithoutAnimation:^{
+            if(btn.userInteractionEnabled)btn.userInteractionEnabled=NO;
+            if(btn.alpha>0.01)btn.alpha=0.0;
+            if(btn.enabled)btn.enabled=NO;
+            if(hasPlatter)GSPlatterRemove(btn);
+        }];
+        return;
+    }
+    static UIColor *disabledTint;static dispatch_once_t once;
+    dispatch_once(&once,^{disabledTint=[UIColor.labelColor colorWithAlphaComponent:0.5];});
+    UIColor *targetTint=enabled?UIColor.labelColor:disabledTint;
+    BOOL validFrame=navRectGS(frame);
     [UIView performWithoutAnimation:^{
-        btn.userInteractionEnabled=visible;
-        btn.alpha=visible?1.0:0.0;
-        btn.enabled=enabled;
-        btn.tintColor=enabled?UIColor.labelColor:[UIColor.labelColor colorWithAlphaComponent:0.5];
-        if(btn.imageView)btn.imageView.alpha=1.0;
-        if(visible && navRectGS(frame)){
+        if(!btn.userInteractionEnabled)btn.userInteractionEnabled=YES;
+        if(btn.alpha<0.99)btn.alpha=1.0;
+        if(btn.enabled!=enabled)btn.enabled=enabled;
+        if(btn.tintColor!=targetTint && ![btn.tintColor isEqual:targetTint])btn.tintColor=targetTint;
+        if(btn.imageView && btn.imageView.alpha<0.99)btn.imageView.alpha=1.0;
+        if(validFrame){
             if(!CGRectEqualToRect(btn.frame,frame))btn.frame=frame;
             CGFloat r=MIN(btn.bounds.size.width,btn.bounds.size.height)*0.5;
             GSPlatterApply(btn,btn.bounds,r,24.0,85.0,68.0,55.0);
-            if(btn.imageView)[btn bringSubviewToFront:btn.imageView];
+            if(btn.imageView && btn.subviews.lastObject!=btn.imageView)[btn bringSubviewToFront:btn.imageView];
         }else{
             GSPlatterRemove(btn);
         }
@@ -384,20 +403,22 @@ static void gsSafariStyleCapsuleViewGS(UIView *capsuleView,BOOL active){
             gsSafariLockAlphaGS(shView,YES);
             if(navRectGS(capsuleView.bounds) && capsuleView.bounds.size.width>=40 && capsuleView.bounds.size.height>=24){
                 CGFloat r=MIN(22.0,capsuleView.bounds.size.height*0.5);
-                if([capsuleView respondsToSelector:@selector(setBackgroundCornerRadius:)]){
-                    ((void(*)(id,SEL,double))objc_msgSend)(capsuleView,@selector(setBackgroundCornerRadius:),r);
+                if(fabs(capsuleView.layer.cornerRadius-r)>0.05){
+                    if([capsuleView respondsToSelector:@selector(setBackgroundCornerRadius:)]){
+                        ((void(*)(id,SEL,double))objc_msgSend)(capsuleView,@selector(setBackgroundCornerRadius:),r);
+                    }
+                    capsuleView.layer.cornerRadius=r;
                 }
-                capsuleView.layer.cornerRadius=r;
-                capsuleView.layer.cornerCurve=kCACornerCurveContinuous;
-                capsuleView.layer.shadowOpacity=0.0;
-                capsuleView.clipsToBounds=NO;
+                if(capsuleView.layer.cornerCurve!=kCACornerCurveContinuous)capsuleView.layer.cornerCurve=kCACornerCurveContinuous;
+                if(capsuleView.layer.shadowOpacity!=0.0f)capsuleView.layer.shadowOpacity=0.0f;
+                if(capsuleView.clipsToBounds)capsuleView.clipsToBounds=NO;
                 GSPlatterApply(capsuleView,capsuleView.bounds,r,24.0,85.0,68.0,55.0);
-                if(contentCont && contentCont.superview==capsuleView)[capsuleView bringSubviewToFront:contentCont];
+                if(contentCont && contentCont.superview==capsuleView && capsuleView.subviews.lastObject!=contentCont)[capsuleView bringSubviewToFront:contentCont];
             }
         }else{
             gsSafariLockAlphaGS(bgView,NO);
             gsSafariLockAlphaGS(shView,NO);
-            capsuleView.layer.cornerRadius=0.0;
+            if(capsuleView.layer.cornerRadius!=0.0)capsuleView.layer.cornerRadius=0.0;
             GSPlatterRemove(capsuleView);
         }
     }];
@@ -436,7 +457,7 @@ static void gsSafariCollectCapsulesGS(UIView *v,UIView *rootCV,Class targetCls,C
     for(UIView *sub in v.subviews){
         if(sub==skip1 || sub==skip2)continue;
         if(cvCls && sub!=rootCV && [sub isKindOfClass:cvCls])continue;
-        if([NSStringFromClass(sub.class) containsString:@"TabGroupSwitcher"])continue;
+        if(gsClassNameContainsGS(object_getClass(sub),"TabGroupSwitcher"))continue;
         if([sub isKindOfClass:targetCls]){
             if(![out containsObject:sub])[out addObject:sub];
         }else if(depth>1){
@@ -463,9 +484,9 @@ static void gsSafariStripGeomAnimsGS(UIView *v){
 }
 static void gsSafariSyncSideCapsulesGS(UIView *cv,GSSafariCapsuleState *state,UIView *selectedCap,BOOL hideOthers,BOOL styleSelected){
     if(!cv)return;
-    Class capCls=NSClassFromString(@"SFCapsuleView");
-    Class cvCls=NSClassFromString(@"SFCapsuleCollectionView");
-    Class actCls=NSClassFromString(@"SFCapsuleCollectionActionView");
+    Class capCls=gsClsCapsuleViewGS();
+    Class cvCls=gsClsCapsuleCollectionViewGS();
+    Class actCls=gsClsCapsuleActionViewGS();
     UIView *altView=gsSafariIvarGS(cv,"_alternateToolbarContentView");
     UIView *skip1=state?state.barHost:nil;
     NSMutableArray<UIView *> *caps=[NSMutableArray array];
@@ -539,8 +560,8 @@ static void gsSafariRestoreCapsuleGS(UIView *cv,GSSafariCapsuleState *state){
     gsSafariUpdateCircleButtonGS(state.rightButton,NO,NO,CGRectZero);
     gsSafariHideExtraButtonsGS(state);
     gsSafariSyncSideCapsulesGS(cv,state,nil,NO,NO);
-    Class capCls=NSClassFromString(@"SFCapsuleView");
-    Class cvCls=NSClassFromString(@"SFCapsuleCollectionView");
+    Class capCls=gsClsCapsuleViewGS();
+    Class cvCls=gsClsCapsuleCollectionViewGS();
     NSMutableArray<UIView *> *caps=[NSMutableArray array];
     UIView *cap=gsSafariSelectedCapsuleViewGS(cv);
     if(cap)[caps addObject:cap];
@@ -581,7 +602,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
     UIView *sep=gsSafariIvarGS(cv,"_bottomSeparator");
     UIView *tbView=[cv respondsToSelector:@selector(toolbar)]?((UIView *(*)(id,SEL))objc_msgSend)(cv,@selector(toolbar)):nil;
     BOOL isUIToolbar=(tbView && [tbView isKindOfClass:UIToolbar.class]);
-    BOOL isTabOverviewTb=(tbView && [tbView isKindOfClass:NSClassFromString(@"TabOverviewToolbar")]);
+    BOOL isTabOverviewTb=(tbView && [tbView isKindOfClass:gsClsTabOverviewToolbarGS()]);
     UIToolbar *tb=isUIToolbar?(UIToolbar *)tbView:nil;
     if(isTabOverviewTb)gsSafariTabOverviewToolbarGS(tbView);
     BOOL showingAlt=[cv respondsToSelector:@selector(isShowingAlternateToolbarContent)]?((BOOL(*)(id,SEL))objc_msgSend)(cv,@selector(isShowingAlternateToolbarContent)):NO;
@@ -608,7 +629,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         gsSafariLockAlphaGS(sep,YES);
         if(!isTabGroupSwitcher && isPortraitPhone && !isTop){
             for(UIView *sub in cv.subviews){
-                if([sub isKindOfClass:UIToolbar.class] && ![sub isKindOfClass:NSClassFromString(@"TabOverviewToolbar")]){
+                if([sub isKindOfClass:UIToolbar.class] && ![sub isKindOfClass:gsClsTabOverviewToolbarGS()]){
                     gsSafariLockAlphaGS(sub,YES);
                     sub.userInteractionEnabled=NO;
                 }
@@ -655,7 +676,7 @@ static void gsSafariCapsuleLayoutGS(UIView *cv){
         // so Private / N Tabs pills appear on frame 0 with zero delay.
         if(!isTabGroupSwitcher && (showingAlt || isTabOverviewTb)){
             UIView *altView=gsSafariIvarGS(cv,"_alternateToolbarContentView");
-            UIView *innerCV=gsSafariFindNestedCVGS(altView,NSClassFromString(@"SFCapsuleCollectionView"),4);
+            UIView *innerCV=gsSafariFindNestedCVGS(altView,gsClsCapsuleCollectionViewGS(),4);
             if(innerCV && innerCV!=cv)gsSafariCapsuleLayoutGS(innerCV);
         }
         return;
@@ -913,22 +934,35 @@ static void gsSafariTabOverviewToolbarGS(UIView *tb){
             frameInHost.size.width=MAX(24.0,maxRight-frameInHost.origin.x);
         }
         CGFloat radius=MIN(frameInHost.size.width,frameInHost.size.height)*0.5;
+        BOOL pillCreated=NO;
         if(!entry.pill){
             UIView *glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
             glass.userInteractionEnabled=NO;
+            if(!gGSPlatterCls)gGSPlatterCls=glass.class;
             entry.pill=glass;
+            entry.lastRadius=-1.0;
+            pillCreated=YES;
         }
         UIView *pill=entry.pill;
         CGFloat targetAlpha=MAX(0.0,MIN(1.0,btn.alpha));
-        [UIView performWithoutAnimation:^{
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            if(pill.superview!=pillsHost){[pill removeFromSuperview];[pillsHost addSubview:pill];}
-            if(!CGRectEqualToRect(pill.frame,frameInHost))pill.frame=frameInHost;
-            if(fabs(pill.alpha-targetAlpha)>0.01)pill.alpha=targetAlpha;
-            GSConfigurePlatter((__bridge void *)pill,radius,24.0,85.0,68.0,55.0);
-            [CATransaction commit];
-        }];
+        BOOL needReparent=(pill.superview!=pillsHost);
+        BOOL needFrame=!CGRectEqualToRect(pill.frame,frameInHost);
+        BOOL needAlpha=fabs(pill.alpha-targetAlpha)>0.01;
+        BOOL needRad=fabs(entry.lastRadius-radius)>0.05;
+        if(pillCreated || needReparent || needFrame || needAlpha || needRad){
+            [UIView performWithoutAnimation:^{
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                if(needReparent){[pill removeFromSuperview];[pillsHost addSubview:pill];}
+                if(needFrame)pill.frame=frameInHost;
+                if(needAlpha)pill.alpha=targetAlpha;
+                if(pillCreated || needRad){
+                    GSConfigurePlatter((__bridge void *)pill,radius,24.0,85.0,68.0,55.0);
+                    entry.lastRadius=radius;
+                }
+                [CATransaction commit];
+            }];
+        }
     }
     pruneStaleToolbarPillsGS((UIToolbar *)tb,state);
 }

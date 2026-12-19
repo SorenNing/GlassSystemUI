@@ -3,42 +3,190 @@
 #import <objc/message.h>
 #import <notify.h>
 #import <QuartzCore/QuartzCore.h>
+#import <string.h>
 
 extern "C" void *GSCreatePlatter(void);
 extern "C" void *GSCreateNavBarPlatter(void);
 extern "C" void GSConfigurePlatter(void *pointer,double radius,double transparency,double glow,double shade,double shadow);
+extern "C" bool GSConfigurePlatterIfNeeded(void *pointer,double radius,double transparency,double glow,double shade,double shadow);
 
 static NSDictionary *prefs;
 static NSString *bundle;
 static BOOL excluded;
+static BOOL gGSReduceTrans;
+static BOOL gGSLiveEnabled;
+static BOOL gGSNavOn;
+static BOOL gGSSearchOn;
+static BOOL gGSFloatingOn;
+static BOOL gGSLibraryOn;
+static BOOL gGSSpotlightOn;
+static BOOL gGSDiagOn;
+static BOOL gGSIsSpringBoard;
+static BOOL gGSIsSpotlight;
+static BOOL gGSIsSafari;
+static BOOL gGSIsPhotos;
+static BOOL gGSKeepTopFixedBundle;
+static NSInteger gGSSearchSuppressedCount;
+static Class gGSPlatterCls;
 static NSMutableDictionary<NSString *,NSNumber *> *gsLogStamp;
 static NSUInteger gsLogPending;
 
+static void gsRefreshCachedFlagsGS(void){
+    gGSReduceTrans=UIAccessibilityIsReduceTransparencyEnabled();
+    BOOL base=!excluded && !gGSReduceTrans && [prefs[@"Enabled"] ?: @YES boolValue];
+    gGSLiveEnabled=base;
+    gGSNavOn=base && [prefs[@"Navigation"] ?: @YES boolValue];
+    gGSSearchOn=base && [prefs[@"Search"] ?: @YES boolValue];
+    gGSFloatingOn=base && [prefs[@"Floating"] ?: @YES boolValue];
+    gGSLibraryOn=base && [prefs[@"Library"] ?: @YES boolValue];
+    gGSSpotlightOn=base && [prefs[@"Spotlight"] ?: @YES boolValue];
+    gGSDiagOn=!excluded && [prefs[@"Diagnostics"] ?: @NO boolValue];
+}
 static void reloadGS(void){
     NSString *domain=@"com.ning.glasssystemui";
     prefs=[[[NSUserDefaults alloc] initWithSuiteName:domain] persistentDomainForName:domain] ?: @{};
     excluded=NO;
     for(NSString *x in [prefs[@"Exclude"] componentsSeparatedByString:@","])
         if([[x stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqual:bundle]) excluded=YES;
+    gsRefreshCachedFlagsGS();
 }
 static BOOL GSOn(NSString *key){
-    return !excluded && !UIAccessibilityIsReduceTransparencyEnabled() && [prefs[@"Enabled"] ?: @YES boolValue] && [prefs[key] ?: @YES boolValue];
+    if(!gGSLiveEnabled || !key)return NO;
+    unichar c=[key characterAtIndex:0];
+    if(c=='N' && [key isEqualToString:@"Navigation"])return gGSNavOn;
+    if(c=='S'){
+        if([key isEqualToString:@"Search"])return gGSSearchOn;
+        if([key isEqualToString:@"Spotlight"])return gGSSpotlightOn;
+    }
+    if(c=='F' && [key isEqualToString:@"Floating"])return gGSFloatingOn;
+    if(c=='L' && [key isEqualToString:@"Library"])return gGSLibraryOn;
+    if(c=='E' && [key isEqualToString:@"Enabled"])return gGSLiveEnabled;
+    return [prefs[key] ?: @YES boolValue];
 }
 static BOOL GSDiagOn(void){
-    return !excluded && [prefs[@"Diagnostics"] ?: @NO boolValue];
+    return gGSDiagOn;
+}
+static BOOL gsClassNameContainsGS(Class cls,const char *needle){
+    const char *n=cls?class_getName(cls):NULL;
+    return n && needle && strstr(n,needle)!=NULL;
+}
+static BOOL gsClassNameEqualsGS(Class cls,const char *exact){
+    const char *n=cls?class_getName(cls):NULL;
+    return n && exact && strcmp(n,exact)==0;
+}
+static Class gsClsUIBarBackgroundGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UIBarBackground");});
+    return c;
+}
+static Class gsClsNavBarContentGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UINavigationBarContentView");});
+    return c;
+}
+static Class gsClsButtonBarButtonGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UIButtonBarButton");});
+    return c;
+}
+static Class gsClsButtonBarStackGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UIButtonBarStackView");});
+    return c;
+}
+static Class gsClsModernBarButtonGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UIModernBarButton");});
+    return c;
+}
+static Class gsClsToolbarContentGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UIToolbarContentView");});
+    return c;
+}
+static Class gsClsSystemBgGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UISystemBackgroundView");});
+    return c;
+}
+static Class gsClsNavTitleControlGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UINavigationBarTitleControl");});
+    return c;
+}
+static Class gsClsNavTitleViewGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UINavigationBarTitleView");});
+    return c;
+}
+static Class gsClsNavLargeTitleGS(void){
+    static Class c;static dispatch_once_t once;
+    dispatch_once(&once,^{c=NSClassFromString(@"_UINavigationBarLargeTitleView");});
+    return c;
+}
+static Class gsClsPhotoOverlayBtnGS(void){
+    if(!gGSIsPhotos)return nil;
+    static Class c;
+    if(!c)c=NSClassFromString(@"PXCuratedLibraryOverlayButton");
+    return c;
+}
+static Class gsClsTabOverviewToolbarGS(void){
+    if(!gGSIsSafari)return nil;
+    static Class c;
+    if(!c)c=NSClassFromString(@"TabOverviewToolbar");
+    return c;
+}
+static Class gsClsCapsuleViewGS(void){
+    static Class c;
+    if(!c)c=NSClassFromString(@"SFCapsuleView");
+    return c;
+}
+static Class gsClsCapsuleCollectionViewGS(void){
+    static Class c;
+    if(!c)c=NSClassFromString(@"SFCapsuleCollectionView");
+    return c;
+}
+static Class gsClsCapsuleActionViewGS(void){
+    static Class c;
+    if(!c)c=NSClassFromString(@"SFCapsuleCollectionActionView");
+    return c;
+}
+static Class gsClsMTMaterialGS(void){
+    static Class c;
+    if(!c)c=NSClassFromString(@"MTMaterialView");
+    return c;
+}
+static Class gsClsSPUIHeaderBlurGS(void){
+    if(!gGSIsSpringBoard && !gGSIsSpotlight)return nil;
+    static Class c;
+    if(!c)c=NSClassFromString(@"SPUIHeaderBlurView");
+    return c;
+}
+static Class gsClsSBHSearchBarGS(void){
+    if(!gGSIsSpringBoard)return nil;
+    static Class c;
+    if(!c)c=NSClassFromString(@"SBHSearchBar");
+    return c;
+}
+static Class gsClsSBHSearchTextFieldGS(void){
+    if(!gGSIsSpringBoard)return nil;
+    static Class c;
+    if(!c)c=NSClassFromString(@"SBHSearchTextField");
+    return c;
 }
 static void GSLog(NSString *mod,NSString *reason,NSString *detail){
     if(!GSDiagOn())return;
     CFTimeInterval now=CACurrentMediaTime();
     if(!gsLogStamp)gsLogStamp=[NSMutableDictionary dictionary];
+    else if(gsLogStamp.count>64)[gsLogStamp removeAllObjects];
     NSString *dedupKey=[NSString stringWithFormat:@"%@|%@",mod ?: @"-",reason ?: @"-"];
     NSNumber *prev=gsLogStamp[dedupKey];
     if(prev && (now-prev.doubleValue)<1.5)return;
     gsLogStamp[dedupKey]=@(now);
     if(gsLogPending>=6)return;
     gsLogPending++;
-    NSDateFormatter *fmt=[[NSDateFormatter alloc] init];
-    fmt.dateFormat=@"HH:mm:ss";
+    static NSDateFormatter *fmt;static dispatch_once_t fmtOnce;
+    dispatch_once(&fmtOnce,^{fmt=[[NSDateFormatter alloc] init];fmt.dateFormat=@"HH:mm:ss";});
     NSString *line=[NSString stringWithFormat:@"[%@] %@ %@ reason=%@ %@",[fmt stringFromDate:[NSDate date]],bundle ?: @"?",mod ?: @"-",reason ?: @"-",detail ?: @""];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:@"com.ning.glasssystemui"];
@@ -81,6 +229,7 @@ static BOOL gsCircuitCheckGS(id target,const void *key,NSUInteger limit,CFTimeIn
     return YES;
 }
 static UIView *ancestorGS(UIView *v,Class cls){
+    if(!v || !cls)return nil;
     for(;v;v=v.superview)if([v isKindOfClass:cls])return v;
     return nil;
 }
@@ -88,22 +237,33 @@ static char gsPlatterKey;
 static UIView *GSPlatterApply(UIView *host,CGRect frame,CGFloat radius,double transparency,double glow,double shade,double shadow){
     if(!host || CGRectIsEmpty(frame) || !isfinite(frame.size.width) || !isfinite(frame.size.height))return nil;
     UIView *glass=objc_getAssociatedObject(host,&gsPlatterKey);
+    BOOL created=NO;
     if(!glass){
         glass=(__bridge_transfer UIView *)GSCreatePlatter();
         glass.userInteractionEnabled=NO;
+        if(!gGSPlatterCls)gGSPlatterCls=glass.class;
         objc_setAssociatedObject(host,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        created=YES;
+    }
+    BOOL needAttach=(glass.superview!=host);
+    BOOL needBack=(!needAttach && host.subviews.firstObject!=glass);
+    BOOL needFrame=!CGRectEqualToRect(glass.frame,frame);
+    bool cfgChanged=GSConfigurePlatterIfNeeded((__bridge void *)glass,radius,transparency,glow,shade,shadow);
+    if(!created && !needAttach && !needBack && !needFrame && !cfgChanged){
+        return glass;
     }
     [UIView performWithoutAnimation:^{
-        if(glass.superview!=host){
+        if(needAttach){
             [glass removeFromSuperview];
             [host insertSubview:glass atIndex:0];
-        }else if(host.subviews.firstObject!=glass){
+        }else if(needBack){
             [host sendSubviewToBack:glass];
         }
-        if(!CGRectEqualToRect(glass.frame,frame))glass.frame=frame;
-        GSConfigurePlatter((__bridge void *)glass,radius,transparency,glow,shade,shadow);
-        [glass setNeedsLayout];
-        [glass layoutIfNeeded];
+        if(needFrame)glass.frame=frame;
+        if(created || needAttach || needFrame || cfgChanged){
+            [glass setNeedsLayout];
+            [glass layoutIfNeeded];
+        }
     }];
     return glass;
 }
@@ -117,7 +277,12 @@ static void GSPlatterRemove(UIView *host){
 }
 static BOOL gsIsPlatterViewGS(UIView *v){
     if(!v)return NO;
-    return [NSStringFromClass(v.class) containsString:@"GSGlassPlatterView"];
+    if(gGSPlatterCls)return [v isKindOfClass:gGSPlatterCls];
+    if(gsClassNameContainsGS(object_getClass(v),"GSGlassPlatterView")){
+        gGSPlatterCls=v.class;
+        return YES;
+    }
+    return NO;
 }
 static void hookSearchAlphaLockGS(Class c);
 #include "Navigation.inc"
@@ -182,6 +347,7 @@ static void hookTintLockGS(Class c){
     if(!claimHookGS(c,sel,3))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(UIView *selfV,UIColor *color){
+        if(!gGSNavOn || gNavRestoringColor){((void(*)(id,SEL,UIColor *))orig)(selfV,sel,color);return;}
         UIColor *out=gsIsNavButtonScopeGS(selfV)?UIColor.labelColor:color;
         ((void(*)(id,SEL,UIColor *))orig)(selfV,sel,out);
     });
@@ -192,7 +358,10 @@ static void hookButtonTitleColorLockGS(Class c){
     if(!claimHookGS(c,sel,4))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(UIButton *selfB,UIColor *color,UIControlState state){
-        UIColor *out=(state!=UIControlStateDisabled && gsIsNavButtonScopeGS(selfB))?UIColor.labelColor:color;
+        if(!gGSNavOn || gNavRestoringColor || state==UIControlStateDisabled || !selfB.superview){
+            ((void(*)(id,SEL,UIColor *,UIControlState))orig)(selfB,sel,color,state);return;
+        }
+        UIColor *out=gsIsNavButtonScopeGS(selfB)?UIColor.labelColor:color;
         ((void(*)(id,SEL,UIColor *,UIControlState))orig)(selfB,sel,out,state);
     });
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
@@ -203,6 +372,9 @@ static void hookLabelColorLockGS(void){
     if(!claimHookGS(c,sel,3))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(UILabel *selfL,UIColor *color){
+        if(!gGSNavOn || gNavRestoringColor || !selfL.superview){
+            ((void(*)(id,SEL,UIColor *))orig)(selfL,sel,color);return;
+        }
         UIColor *out=gsIsNavButtonScopeGS(selfL)?UIColor.labelColor:color;
         ((void(*)(id,SEL,UIColor *))orig)(selfL,sel,out);
     });
@@ -214,6 +386,9 @@ static void hookNavBgVevReplaceGS(void){
     if(claimHookGS(c,bgSel,3)){
         Method m=class_getInstanceMethod(c,bgSel);IMP orig=method_getImplementation(m);
         IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,NSArray<UIVisualEffect *> *effects){
+            if(!gGSNavOn || gNavBypassVevHook || !selfV.superview){
+                ((void(*)(id,SEL,NSArray<UIVisualEffect *> *))orig)(selfV,bgSel,effects);return;
+            }
             NSArray<UIVisualEffect *> *out=gsInterceptNavBgEffectsGS(selfV,effects)?@[]:effects;
             ((void(*)(id,SEL,NSArray<UIVisualEffect *> *))orig)(selfV,bgSel,out);
         });
@@ -223,6 +398,9 @@ static void hookNavBgVevReplaceGS(void){
     if(claimHookGS(c,efSel,3)){
         Method m=class_getInstanceMethod(c,efSel);IMP orig=method_getImplementation(m);
         IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,UIVisualEffect *effect){
+            if(!gGSNavOn || gNavBypassVevHook || !selfV.superview){
+                ((void(*)(id,SEL,UIVisualEffect *))orig)(selfV,efSel,effect);return;
+            }
             UIVisualEffect *out=gsInterceptNavEffectGS(selfV,effect)?nil:effect;
             ((void(*)(id,SEL,UIVisualEffect *))orig)(selfV,efSel,out);
         });
@@ -234,6 +412,9 @@ static void hookSearchAlphaLockGS(Class c){
     if(!claimHookGS(c,sel,3))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
     IMP next=imp_implementationWithBlock(^(UIView *selfV,CGFloat alpha){
+        if(alpha<=0.001 || gSearchRestoringAlpha || (!gGSSearchSuppressedCount && !(gGSSearchOn && gGSSpotlightOn && (gGSIsSpringBoard || gGSIsSpotlight)))){
+            ((void(*)(id,SEL,CGFloat))orig)(selfV,sel,alpha);return;
+        }
         CGFloat out=gsIsSearchSuppressedGS(selfV)?0.0:alpha;
         ((void(*)(id,SEL,CGFloat))orig)(selfV,sel,out);
     });
@@ -507,6 +688,11 @@ static void installGS(void){
     dispatch_once(&once,^{
         bundle=NSBundle.mainBundle.bundleIdentifier;
         if(gsIsHardExcludedBundleGS(bundle))return;
+        gGSIsSpringBoard=[bundle isEqualToString:@"com.apple.springboard"];
+        gGSIsSpotlight=[bundle.lowercaseString containsString:@"spotlight"];
+        gGSIsSafari=[bundle isEqualToString:@"com.apple.mobilesafari"];
+        gGSIsPhotos=[bundle isEqualToString:@"com.apple.mobileslideshow"];
+        gGSKeepTopFixedBundle=gGSIsSpringBoard || gGSIsSpotlight || gGSIsSafari || gGSIsPhotos || [bundle isEqualToString:@"com.apple.AppStore"];
         reloadGS();static int token;
         notify_register_dispatch("com.ning.glasssystemui.changed",&token,dispatch_get_main_queue(),^(__unused int t){
             reloadGS();
@@ -514,7 +700,13 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         });
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.37 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n){
+            gsRefreshCachedFlagsGS();
+            navSettingsChangedGS();
+            gsSearchSettingsChangedGS();
+            gsSafariSettingsChangedGS();
+        }];
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.38 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
@@ -539,8 +731,8 @@ static void installGS(void){
         hookLabelColorLockGS();
         afterLayoutGS(UINavigationBar.class,@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(UINavigationBar.class,@selector(layoutSubviews),^(id v){navGS(v);});
-        afterIdGS(UINavigationBar.class,@selector(didAddSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
-        afterIdGS(UINavigationBar.class,@selector(willRemoveSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
+        afterIdGS(UINavigationBar.class,@selector(didAddSubview:),^(id v,id s){if(s && !gsIsPlatterViewGS(s) && ![s isKindOfClass:GSUNavPillsHost.class])navTransitionKickGS(v);});
+        afterIdGS(UINavigationBar.class,@selector(willRemoveSubview:),^(id v,id s){if(s && !gsIsPlatterViewGS(s) && ![s isKindOfClass:GSUNavPillsHost.class])navTransitionKickGS(v);});
         afterIdBoolGS(UINavigationBar.class,@selector(pushNavigationItem:animated:),^(id v){navTransitionKickGS(v);});
         afterIdBoolGS(UINavigationBar.class,@selector(setItems:animated:),^(id v){navTransitionKickGS(v);});
         afterLayoutGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(layoutSubviews),^(id v){navGS(v);});
@@ -551,8 +743,8 @@ static void installGS(void){
         afterLayoutGS(UISegmentedControl.class,@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(UISegmentedControl.class,NSSelectorFromString(@"_updateSelectionIndicator"),^(id v){navGS(v);});
         afterIntegerGS(UISegmentedControl.class,@selector(setSelectedSegmentIndex:),^(id v){navGS(v);});
-        afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(didAddSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
-        afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(willRemoveSubview:),^(id v,__unused id s){navTransitionKickGS(v);});
+        afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(didAddSubview:),^(id v,id s){if(s && !gsIsPlatterViewGS(s) && ![s isKindOfClass:GSUNavPillsHost.class])navTransitionKickGS(v);});
+        afterIdGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(willRemoveSubview:),^(id v,id s){if(s && !gsIsPlatterViewGS(s) && ![s isKindOfClass:GSUNavPillsHost.class])navTransitionKickGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(didMoveToWindow),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIBarBackground"),@selector(layoutSubviews),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UIButtonBarButton"),@selector(didMoveToWindow),^(id v){navGS(v);});
