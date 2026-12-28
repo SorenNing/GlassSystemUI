@@ -641,8 +641,13 @@ final class LGControlsBootstrap: NSObject {
             guard let view = menuView, LGSurfaceFilter.menusEnabled() else { return }
             var stack = [view]
             while let v = stack.popLast() {
-                if let glass = v as? L3GlassPlatterView {
-                    glass.presentMorph(in: view)
+                // 0.1.41: L3GlassPlatterView is an integrated-package feature
+                // class that is not ported; match dynamically by class name
+                // and selector so this stays a no-op in the standalone build.
+                let morphSel = NSSelectorFromString("presentMorphIn:")
+                if NSStringFromClass(type(of: v)).contains("GlassPlatterView"),
+                   v.responds(to: morphSel) {
+                    _ = v.perform(morphSel, with: view)
                     return
                 }
                 stack.append(contentsOf: v.subviews)
