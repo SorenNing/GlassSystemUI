@@ -8,10 +8,10 @@ for p in root.glob('tools/*.py'):
 for p in root.rglob('*.plist'):
     plistlib.loads(p.read_bytes())
 
-src = '\n'.join(p.read_text() for p in sorted((root/'src').glob('*')) if p.suffix in ['.mm', '.inc'])
+src = '\n'.join(p.read_text() for p in sorted((root/'src').rglob('*')) if p.suffix in ['.mm', '.inc', '.swift', '.m'])
 for item in plistlib.loads((root/'Prefs/Resources/Root.plist').read_bytes())['items']:
     if 'key' in item:
-        assert '@"' + item['key'] + '"' in src, item['key']
+        assert ('@"' + item['key'] + '"') in src or ('"' + item['key'] + '"') in src, item['key']
 
 for marker in [
     'GSPlatterApply',

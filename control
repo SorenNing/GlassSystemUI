@@ -1,9 +1,9 @@
 Package: com.ning.glasssystemui
 Name: GlassSystemUI
-Version: 0.1.39
+Version: 0.1.40
 Architecture: iphoneos-arm64
 Description: 直接替换搜索与导航栏原生材质。
-Depends: mobilesubstrate, firmware (>= 17.0), preferenceloader
+Depends: mobilesubstrate, firmware (>= 17.0), preferenceloader, com.opa334.libsandy
 Section: Tweaks
 Maintainer: Ning
 Author: Ning

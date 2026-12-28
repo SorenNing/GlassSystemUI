@@ -101,14 +101,17 @@ def verify(deb, scheme):
     require(control.get('Architecture') == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), 'Wrong architecture')
     require(control.get('Name') == 'GlassSystemUI' and control.get('Package') == 'com.ning.glasssystemui', 'Wrong package identity')
     require(control.get('Author') == 'Ning' and control.get('Maintainer') == 'Ning', 'Wrong authorship')
-    require(control.get('Version') == '0.1.39', 'Wrong version')
-    depends = 'mobilesubstrate, firmware (>= 17.0), preferenceloader' + (', roothide (>= 0.0.1)' if scheme == 'roothide' else '')
+    require(control.get('Version') == '0.1.40', 'Wrong version')
+    depends = 'mobilesubstrate, firmware (>= 17.0), preferenceloader, com.opa334.libsandy' + (', roothide (>= 0.0.1)' if scheme == 'roothide' else '')
     require(control.get('Depends') == depends and int(control.get('Installed-Size', '0')) > 0, 'Wrong dependencies or size')
     prefix = 'var/jb/' if scheme == 'rootless' else ''
     base = prefix + 'Library/MobileSubstrate/DynamicLibraries/GlassSystemUI'
     docs = prefix + 'usr/share/doc/com.ning.glasssystemui/'
     path = base + '.dylib'
-    expected = {path, base + '.plist', docs + 'NOTICE', docs + 'GlassPlatter-LICENSE'}
+    metallib = prefix + 'Library/Application Support/GlassSystemUI/LiquidGlass.metallib'
+    bb = prefix + 'Library/MobileSubstrate/DynamicLibraries/GlassSystemUIBackboard'
+    sandy = prefix + 'Library/libSandy/GlassSystemUI_ReadConfig.plist'
+    expected = {path, base + '.plist', metallib, bb + '.dylib', bb + '.plist', sandy}
     if scheme == 'roothide': expected.add(docs + 'RootHide-LICENSE')
     bundle = prefix + 'Library/PreferenceBundles/GlassSystemUIPrefs.bundle/'
     loader = prefix + 'Library/PreferenceLoader/Preferences/GlassSystemUI.plist'
@@ -126,21 +129,24 @@ def verify(deb, scheme):
             and manifest['CFBundleExecutable'] == entry['bundle'] == 'GlassSystemUIPrefs'
             and manifest['NSPrincipalClass'] == entry['detail'] == 'GlassSystemUIPrefsController', 'Invalid bundle metadata')
     items = [i for i in plistlib.loads(files[bundle + 'Root.plist'])['items'] if 'key' in i]
-    require(len(items)==8 and {i['key']:i['default'] for i in items}=={'Enabled': True, 'Search': True, 'Floating': True, 'Library': True, 'Spotlight': True, 'Navigation': True, 'Diagnostics': False, 'Exclude': ''}, 'Wrong preferences')
+    require(len(items)==9 and {i['key']:i['default'] for i in items}=={'Enabled': True, 'LGSystemGlassMaterialMode': 0, 'Search': True, 'Floating': True, 'Library': True, 'Spotlight': True, 'Navigation': True, 'Diagnostics': False, 'Exclude': ''}, 'Wrong preferences')
     md5 = dict((k,v) for v,k in (line.split('  ', 1) for line in controls['md5sums'].decode().splitlines()))
     require(md5 == {k:hashlib.md5(v).hexdigest() for k,v in files.items()}, 'Payload hash mismatch')
     expected_filter = plistlib.loads((Path(__file__).resolve().parents[1] / 'src/Filter.plist').read_bytes())
     pkg_filter = plistlib.loads(files[base + '.plist'])
     require(pkg_filter == expected_filter and pkg_filter == {'Filter': {'Bundles': ['com.apple.springboard', 'com.apple.UIKit']}}, 'Wrong process filter')
+    require(files[metallib][:4] == b'MTLB' and len(files[metallib]) > 4096, 'Invalid LiquidGlass metallib')
     require(modes[path] & 0o111, 'Dylib not executable')
     binary = files[path]
-    for marker in (b'GSCreatePlatter', b'GSGlassPlatterView', b'GSUNavMaterial', b'GSUNavState', b'GSUNativeSearchState', b'GSUDockHost', b'GSUBreakerState', b'DiagnosticLogs', b'_UIBarBackground', b'PXCuratedLibraryOverlayButton', b'SBHSearchTextField', b'SPUIHeaderBlurView'):
+    for marker in (b'GSCreatePlatter', b'GSGlassPlatterView', b'LGGlassSurface', b'lgGlassFragment', b'LiquidGlass.metallib', b'GSUNavMaterial', b'GSUNavState', b'GSUNativeSearchState', b'GSUDockHost', b'GSUBreakerState', b'DiagnosticLogs', b'_UIBarBackground', b'PXCuratedLibraryOverlayButton', b'SBHSearchTextField', b'SPUIHeaderBlurView'):
         require(marker in binary, 'Missing system UI integration')
     require(not any(k in binary for k in (b'GSUActionRow',b'GSUCompact',b'GSUNavOverlay',b'GSULibrarySurface',b'GSUShareSurface',b'GSUShareCard',b'GSUShareAnimator',b'GSUShareListState',b'GSUShareCompletion',b'GSUShareMaterial',b'GSUShareState',b'GSUCard',b'GSUTransition',b'UIActivityViewController',b'com.apple.sharinguiservice')), 'Old overlay or share code present')
     bins = []
     require(platform.system() == 'Darwin', 'Strict codesign verification requires macOS')
     with tempfile.TemporaryDirectory(prefix='l3-verify-') as temp:
-        for name, kind in ((path, 6), (prefs, 8)):
+        require(plistlib.loads(files[bb + '.plist']) == {'Filter': {'Bundles': ['com.apple.backboardd']}}, 'Wrong backboard filter')
+    require(b'com.ning.lgui.backboard.ready' in files[bb + '.dylib'], 'Missing backboard UI glass route')
+    for name, kind in ((path, 6), (bb + '.dylib', 6), (prefs, 8)):
             data = files[name]
             info = macho(data, scheme, kind)
             if kind == 8:

@@ -2,170 +2,202 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>title</key>
-	<string>GlassSystemUI</string>
 	<key>items</key>
 	<array>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>GlassSystemUI</string>
 			<key>footerText</key>
 			<string>导航与搜索直接替换系统原生材质实例并带高频重入熔断。</string>
+			<key>label</key>
+			<string>GlassSystemUI</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
 			<key>key</key>
 			<string>Enabled</string>
 			<key>label</key>
 			<string>启用插件</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>常规 Regular 为磨砂玻璃，透明 Clear 为更通透的玻璃。切换后立即生效。</string>
 			<key>label</key>
-			<string>搜索</string>
+			<string>玻璃材质</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.ning.glasssystemui.changed</string>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
+			<key>key</key>
+			<string>LGSystemGlassMaterialMode</string>
+			<key>label</key>
+			<string>材质</string>
+			<key>validTitles</key>
+			<array>
+				<string>常规 Regular</string>
+				<string>透明 Clear</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
 			<key>footerText</key>
 			<string>普通搜索保留原生搜索栏与键盘交互，仅在兼容页面底部停靠并直接替换已识别的原生模糊层。App 资源库保持顶部原位，不改动顶部羽化背景。</string>
+			<key>label</key>
+			<string>搜索</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
 			<key>key</key>
 			<string>Search</string>
 			<key>label</key>
 			<string>搜索原生材质替换</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
 			<key>key</key>
 			<string>Floating</string>
 			<key>label</key>
 			<string>普通搜索底部停靠</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
 			<key>key</key>
 			<string>Library</string>
 			<key>label</key>
 			<string>App 资源库输入框原位材质</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
 			<key>key</key>
 			<string>Spotlight</string>
 			<key>label</key>
 			<string>聚焦搜索原位材质</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>导航</string>
 			<key>footerText</key>
 			<string>仅直接替换导航栏背景与照片浮层按钮现有的原生模糊层，不新建按钮底托、不改动点击区域。</string>
+			<key>label</key>
+			<string>导航</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
 			<key>key</key>
 			<string>Navigation</string>
 			<key>label</key>
 			<string>导航原生材质替换</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>诊断</string>
 			<key>footerText</key>
 			<string>默认关闭。开启后按节流方式记录最近 120 条模块命中、扫描类名与熔断信息，供定位问题。</string>
+			<key>label</key>
+			<string>诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.ning.glasssystemui</string>
 			<key>key</key>
 			<string>Diagnostics</string>
 			<key>label</key>
 			<string>启用诊断日志</string>
-			<key>defaults</key>
-			<string>com.ning.glasssystemui</string>
-			<key>default</key>
-			<false/>
 		</dict>
 		<dict>
+			<key>action</key>
+			<string>copyLogsGS</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>复制诊断日志</string>
-			<key>action</key>
-			<string>copyLogsGS</string>
 		</dict>
 		<dict>
+			<key>action</key>
+			<string>clearLogsGS</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>清空诊断日志</string>
-			<key>action</key>
-			<string>clearLogsGS</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>排除应用</string>
 			<key>footerText</key>
 			<string>填写 Bundle ID，逗号分隔。重新打开应用生效。</string>
+			<key>label</key>
+			<string>排除应用</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSEditTextCell</string>
-			<key>key</key>
-			<string>Exclude</string>
-			<key>label</key>
-			<string>排除</string>
 			<key>default</key>
 			<string></string>
 			<key>defaults</key>
 			<string>com.ning.glasssystemui</string>
+			<key>key</key>
+			<string>Exclude</string>
+			<key>label</key>
+			<string>排除</string>
 		</dict>
 		<dict>
+			<key>action</key>
+			<string>resetGS</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>恢复默认设置</string>
-			<key>action</key>
-			<string>resetGS</string>
 		</dict>
 	</array>
+	<key>title</key>
+	<string>GlassSystemUI</string>
 </dict>
 </plist>

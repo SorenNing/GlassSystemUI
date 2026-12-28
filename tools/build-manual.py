@@ -45,14 +45,74 @@ def main():
         '-swift-version', '5', '-O', '-whole-module-optimization', '-emit-library',
         '-module-name', 'GlassSystemUIPlatter', '-Xlinker', '-install_name',
         '-Xlinker', '@rpath/GlassSystemUI.dylib', '-lc++']
-    for framework in ('Foundation', 'CoreFoundation', 'UIKit', 'QuartzCore', 'CoreGraphics', 'Accelerate'):
+    for framework in ('Foundation', 'CoreFoundation', 'UIKit', 'QuartzCore', 'CoreGraphics', 'Accelerate', 'Metal', 'MetalKit', 'CoreVideo', 'IOSurface'):
         swift += ['-framework', framework]
     if args.scheme == 'roothide':
         swift += ['-L' + str(P / 'packaging/stubs'), '-Xlinker', '-needed-lroothide']
-    run(swift + [P / 'src/GSGlassPlatterView.swift', P / 'src/GSMaterial.swift', obj, '-o', dest])
+    core = P / 'src/LiquidGlassCore'
+    swift += ['-import-objc-header', str(core / 'LGShaderTypes.h')]
+    # Full LiquidGlassCore engine (ported from iOS27GlassKit): every Swift file
+    # in src/LiquidGlassCore plus the controls bootstrap (also provides the
+    # I27TBSystemTabCapture* stubs; the TabBar feature itself is not ported).
+    boot = out / 'LGControlsBootstrap.o'
+    run(tool('clang') + target + [
+        '-O2', '-fPIC', '-fblocks', '-fobjc-arc', '-std=c99',
+        '-Wall', '-Wextra', '-Werror', '-c', core / 'LGControlsBootstrap.m', '-o', boot,
+    ])
+    swift_srcs = sorted(core.glob('*.swift'))
+    run(swift + [P / 'src/GSGlassPlatterView.swift', P / 'src/GSMaterial.swift',
+                 *swift_srcs, obj, boot, '-o', dest])
+    # Compile the ported @glass-hq/liquid-glass Metal shader (from iOS27GlassKit
+    # LiquidGlassCore) into LiquidGlass.metallib; LGMetalContext.locateMetallibURL
+    # looks for it under Library/Application Support/GlassSystemUI/.
+    air = out / 'LiquidGlass.air'
+    run(tool('metal') + ['-target', 'air64-apple-ios17.0', '-isysroot', sdk,
+                         '-std=ios-metal2.4', '-O2', '-I' + str(core),
+                         core / 'LiquidGlass.metal', '-o', air])
+    metallib_dir = stage / prefix / 'Library/Application Support/GlassSystemUI'
+    metallib_dir.mkdir(parents=True)
+    run(tool('metallib') + [air, '-o', metallib_dir / 'LiquidGlass.metallib'])
     run(['codesign', '--force', '--sign', '-', '--timestamp=none', dest])
     run(['codesign', '--verify', '--strict', dest])
     shutil.copyfile(P / 'src/Filter.plist', dylibs / 'GlassSystemUI.plist')
+
+    # Backboardd renderer (second dylib, injected into com.apple.backboardd):
+    # registers the com.ning.lgui.* CAFilter route table so LGGlassSurface can
+    # use the native backboardd 120Hz path; metallib is embedded as a C array
+    # (LNTheseusMetallib.inc) exactly like the integrated package.
+    blob = (metallib_dir / 'LiquidGlass.metallib').read_bytes()
+    inc = out / 'LNTheseusMetallib.inc'
+    rows = [','.join(str(b) for b in blob[i:i + 20]) for i in range(0, len(blob), 20)]
+    inc.write_text('#pragma once\n#include <stddef.h>\n#include <stdint.h>\n'
+                   f'static const size_t kLNTheseusMetallibSize = {len(blob)}U;\n'
+                   'static const uint8_t kLNTheseusMetallibBytes[] = {\n' + ',\n'.join(rows) + '\n};\n')
+    bb = P / 'src/Backboard'
+    bb_flags = ['-O2', '-fPIC', '-fblocks', '-fobjc-arc', '-std=c++17', '-Wall', '-Wextra', '-Werror']
+    bb_link = ['-dynamiclib', '-lc++', '-Wl,-undefined,error', '-Wl,-twolevel_namespace']
+    if args.scheme == 'roothide':
+        bb_flags.append('-fno-ptrauth-objc-class-ro')
+        bb_link += ['-L' + str(P / 'packaging/stubs'), '-Wl,-needed-lroothide']
+    bb_objs = []
+    for src in ('LNBackboardRegister.mm', 'GFBackboardResolver.mm', 'GFBackboardRender.mm', 'GFTheseusClearRenderer.mm'):
+        o = out / (src[:-3] + '.o')
+        run(tool('clang++') + target + bb_flags + ['-I' + str(out), '-I' + str(core), '-I' + str(bb), '-c', bb / src, '-o', o])
+        bb_objs.append(o)
+    o = out / 'LGBackboardClearRenderer.o'
+    run(tool('clang++') + target + bb_flags + ['-I' + str(core), '-c', core / 'LGBackboardClearRenderer.mm', '-o', o])
+    bb_objs.append(o)
+    bb_dest = dylibs / 'GlassSystemUIBackboard.dylib'
+    run(tool('clang++') + target + bb_link + [
+        '-Wl,-install_name,@rpath/GlassSystemUIBackboard.dylib',
+        '-framework', 'Foundation', '-framework', 'CoreFoundation',
+        '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'CoreGraphics',
+        *bb_objs, '-o', bb_dest,
+    ])
+    run(['codesign', '--force', '--sign', '-', '--timestamp=none', bb_dest])
+    run(['codesign', '--verify', '--strict', bb_dest])
+    shutil.copyfile(bb / 'Filter.plist', dylibs / 'GlassSystemUIBackboard.plist')
+    sandy = stage / prefix / 'Library/libSandy'
+    sandy.mkdir(parents=True)
+    shutil.copyfile(P / 'packaging/libSandy/GlassSystemUI_ReadConfig.plist', sandy / 'GlassSystemUI_ReadConfig.plist')
 
     prefs = P / 'Prefs'
     bundle = stage / prefix / 'Library/PreferenceBundles/GlassSystemUIPrefs.bundle'
@@ -80,8 +140,6 @@ def main():
         control = control.replace(', preferenceloader\n', ', preferenceloader, roothide (>= 0.0.1)\n')
     docs = stage / prefix / 'usr/share/doc/com.ning.glasssystemui'
     docs.mkdir(parents=True)
-    shutil.copyfile(P / 'Vendor/GlassPlatter/NOTICE', docs / 'NOTICE')
-    shutil.copyfile(P / 'Vendor/GlassPlatter/LICENSE', docs / 'GlassPlatter-LICENSE')
     if args.scheme == 'roothide':
         shutil.copyfile(P / 'packaging/include/roothide/LICENSE', docs / 'RootHide-LICENSE')
 
