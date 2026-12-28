@@ -66,9 +66,13 @@ def main():
     # LiquidGlassCore) into LiquidGlass.metallib; LGMetalContext.locateMetallibURL
     # looks for it under Library/Application Support/GlassSystemUI/.
     air = out / 'LiquidGlass.air'
+    # -c is required: without it the metal driver links a metallib directly
+    # (named .air), and the metallib tool then fails with
+    # "LLVM ERROR: Unexpected bitcode file!". Matches iOS27GlassKit
+    # TabBarFeature/tools/prepare_resources.py.
     run(tool('metal') + ['-target', 'air64-apple-ios17.0', '-isysroot', sdk,
                          '-std=ios-metal2.4', '-O2', '-I' + str(core),
-                         core / 'LiquidGlass.metal', '-o', air])
+                         '-c', core / 'LiquidGlass.metal', '-o', air])
     metallib_dir = stage / prefix / 'Library/Application Support/GlassSystemUI'
     metallib_dir.mkdir(parents=True)
     run(tool('metallib') + [air, '-o', metallib_dir / 'LiquidGlass.metallib'])
