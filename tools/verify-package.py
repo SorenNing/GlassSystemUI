@@ -101,7 +101,7 @@ def verify(deb, scheme):
     require(control.get('Architecture') == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), 'Wrong architecture')
     require(control.get('Name') == 'GlassSystemUI' and control.get('Package') == 'com.ning.glasssystemui', 'Wrong package identity')
     require(control.get('Author') == 'Ning' and control.get('Maintainer') == 'Ning', 'Wrong authorship')
-    require(control.get('Version') == '0.1.40', 'Wrong version')
+    require(control.get('Version') == '0.1.41', 'Wrong version')
     depends = 'mobilesubstrate, firmware (>= 17.0), preferenceloader, com.opa334.libsandy' + (', roothide (>= 0.0.1)' if scheme == 'roothide' else '')
     require(control.get('Depends') == depends and int(control.get('Installed-Size', '0')) > 0, 'Wrong dependencies or size')
     prefix = 'var/jb/' if scheme == 'rootless' else ''
@@ -109,9 +109,8 @@ def verify(deb, scheme):
     docs = prefix + 'usr/share/doc/com.ning.glasssystemui/'
     path = base + '.dylib'
     metallib = prefix + 'Library/Application Support/GlassSystemUI/LiquidGlass.metallib'
-    bb = prefix + 'Library/MobileSubstrate/DynamicLibraries/GlassSystemUIBackboard'
     sandy = prefix + 'Library/libSandy/GlassSystemUI_ReadConfig.plist'
-    expected = {path, base + '.plist', metallib, bb + '.dylib', bb + '.plist', sandy}
+    expected = {path, base + '.plist', metallib, sandy}
     if scheme == 'roothide': expected.add(docs + 'RootHide-LICENSE')
     bundle = prefix + 'Library/PreferenceBundles/GlassSystemUIPrefs.bundle/'
     loader = prefix + 'Library/PreferenceLoader/Preferences/GlassSystemUI.plist'
@@ -144,9 +143,7 @@ def verify(deb, scheme):
     bins = []
     require(platform.system() == 'Darwin', 'Strict codesign verification requires macOS')
     with tempfile.TemporaryDirectory(prefix='l3-verify-') as temp:
-        require(plistlib.loads(files[bb + '.plist']) == {'Filter': {'Bundles': ['com.apple.backboardd']}}, 'Wrong backboard filter')
-    require(b'com.ning.lgui.backboard.ready' in files[bb + '.dylib'], 'Missing backboard UI glass route')
-    for name, kind in ((path, 6), (bb + '.dylib', 6), (prefs, 8)):
+        for name, kind in ((path, 6), (prefs, 8)):
             data = files[name]
             info = macho(data, scheme, kind)
             if kind == 8:

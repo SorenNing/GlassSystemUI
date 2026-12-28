@@ -76,40 +76,9 @@ def main():
     run(['codesign', '--verify', '--strict', dest])
     shutil.copyfile(P / 'src/Filter.plist', dylibs / 'GlassSystemUI.plist')
 
-    # Backboardd renderer (second dylib, injected into com.apple.backboardd):
-    # registers the com.ning.lgui.* CAFilter route table so LGGlassSurface can
-    # use the native backboardd 120Hz path; metallib is embedded as a C array
-    # (LNTheseusMetallib.inc) exactly like the integrated package.
-    blob = (metallib_dir / 'LiquidGlass.metallib').read_bytes()
-    inc = out / 'LNTheseusMetallib.inc'
-    rows = [','.join(str(b) for b in blob[i:i + 20]) for i in range(0, len(blob), 20)]
-    inc.write_text('#pragma once\n#include <stddef.h>\n#include <stdint.h>\n'
-                   f'static const size_t kLNTheseusMetallibSize = {len(blob)}U;\n'
-                   'static const uint8_t kLNTheseusMetallibBytes[] = {\n' + ',\n'.join(rows) + '\n};\n')
-    bb = P / 'src/Backboard'
-    bb_flags = ['-O2', '-fPIC', '-fblocks', '-fobjc-arc', '-std=c++17', '-Wall', '-Wextra', '-Werror']
-    bb_link = ['-dynamiclib', '-lc++', '-Wl,-undefined,error', '-Wl,-twolevel_namespace']
-    if args.scheme == 'roothide':
-        bb_flags.append('-fno-ptrauth-objc-class-ro')
-        bb_link += ['-L' + str(P / 'packaging/stubs'), '-Wl,-needed-lroothide']
-    bb_objs = []
-    for src in ('LNBackboardRegister.mm', 'GFBackboardResolver.mm', 'GFBackboardRender.mm', 'GFTheseusClearRenderer.mm'):
-        o = out / (src[:-3] + '.o')
-        run(tool('clang++') + target + bb_flags + ['-I' + str(out), '-I' + str(core), '-I' + str(bb), '-c', bb / src, '-o', o])
-        bb_objs.append(o)
-    o = out / 'LGBackboardClearRenderer.o'
-    run(tool('clang++') + target + bb_flags + ['-I' + str(core), '-c', core / 'LGBackboardClearRenderer.mm', '-o', o])
-    bb_objs.append(o)
-    bb_dest = dylibs / 'GlassSystemUIBackboard.dylib'
-    run(tool('clang++') + target + bb_link + [
-        '-Wl,-install_name,@rpath/GlassSystemUIBackboard.dylib',
-        '-framework', 'Foundation', '-framework', 'CoreFoundation',
-        '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'CoreGraphics',
-        *bb_objs, '-o', bb_dest,
-    ])
-    run(['codesign', '--force', '--sign', '-', '--timestamp=none', bb_dest])
-    run(['codesign', '--verify', '--strict', bb_dest])
-    shutil.copyfile(bb / 'Filter.plist', dylibs / 'GlassSystemUIBackboard.plist')
+    # 0.1.41: in-process rendering is the primary channel (nya-style);
+    # the backboardd renderer dylib is no longer built or packaged.
+    # src/Backboard/ sources are retained in the repo but not compiled.
     sandy = stage / prefix / 'Library/libSandy'
     sandy.mkdir(parents=True)
     shutil.copyfile(P / 'packaging/libSandy/GlassSystemUI_ReadConfig.plist', sandy / 'GlassSystemUI_ReadConfig.plist')

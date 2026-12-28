@@ -56,6 +56,12 @@ final class LGBackboardUIBridge {
     }
 
     var isAvailable: Bool {
+        // 0.1.41: in-process rendering is the primary (and only) channel,
+        // following nya LiquidGlass's method. The backboardd CAFilter route
+        // is never taken, even if the integrated package's renderer is
+        // present, so the two packages cannot fight over com.ning.lgui.*.
+        return false
+        // swiftlint:disable:next unreachable_code
         guard Self.backdropLayerClass != nil, Self.filterClass != nil else { return false }
         let now = CACurrentMediaTime()
         if (cachedState == 1 || cachedState == 3) && (now - lastCheckTime) < 5.0 { return true }
@@ -183,8 +189,10 @@ final class LGBackboardUIBridge {
     }
 }
 
-/// Global fallback display loop — stays 100% PAUSED (0Hz / 0% CPU) when native backboardd rendering is active.
-/// Only runs if backboardd is unavailable (e.g. Safe Mode), strictly capped at <=15Hz so UI never freezes or overheats.
+/// Global in-process backdrop loop (0.1.41 primary channel, nya-style):
+/// runs at up to 60Hz only while scrolling/animating, then pauses (0Hz)
+/// once motion settles; idle content is re-sampled at most every 0.40s
+/// and unchanged frames are dropped by the render signature guard.
 @MainActor
 final class LGGlobalBackdropLoop: NSObject {
     static let shared = LGGlobalBackdropLoop()
@@ -218,7 +226,7 @@ final class LGGlobalBackdropLoop: NSObject {
         installLifecycleObserverIfNeeded()
         if displayLink == nil {
             let link = CADisplayLink(target: self, selector: #selector(onTick(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -243,7 +251,7 @@ final class LGGlobalBackdropLoop: NSObject {
         }
         let now = CACurrentMediaTime()
         let activeFlow = (now < scrollFlowUntil) || (RunLoop.current.currentMode == .tracking)
-        let interval: CFTimeInterval = activeFlow ? (1.0 / 15.0) : 0.40
+        let interval: CFTimeInterval = activeFlow ? (1.0 / 60.0) : 0.40
         if (now - lastFallbackTick) < interval { return }
         lastFallbackTick = now
 
@@ -255,7 +263,7 @@ final class LGGlobalBackdropLoop: NSObject {
             anyFallback = true
             s.renderFrame(forceCapture: false, inScrollFlow: activeFlow)
         }
-        if !anyFallback || (!activeFlow && now > scrollFlowUntil + 1.0) {
+        if !anyFallback || (!activeFlow && now > scrollFlowUntil + 0.25) {
             displayLink?.isPaused = true
         }
     }
@@ -861,8 +869,8 @@ final class LGGlassSurface: UIView {
                 cachedContent = nil
             }
         } else {
-            // Safe-Mode fallback (strictly throttled, never blocks main thread)
-            let minInterval: CFTimeInterval = inScrollFlow ? (1.0 / 15.0) : 0.40
+            // In-process primary path: shared backdrop capture, signature-guarded
+            let minInterval: CFTimeInterval = inScrollFlow ? (1.0 / 60.0) : 0.40
             let needCapture = needsLocalShapes || forceCapture || cachedBackdrop == nil || (now - lastCaptureTime) >= minInterval
             if needCapture {
                 var excluded: [UIView] = [self]
@@ -874,7 +882,7 @@ final class LGGlassSurface: UIView {
                 if let tex = backdropCapturer.captureWindowBackdrop(
                     window: win,
                     regionInWindow: winRect,
-                    scale: needsLocalShapes ? scale : 0.35,
+                    scale: needsLocalShapes ? scale : 0.5,
                     excluding: excluded,
                     device: ctx.device,
                     darkHint: isDark,
