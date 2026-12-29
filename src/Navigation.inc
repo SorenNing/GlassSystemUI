@@ -1,6 +1,7 @@
 // Cached UIKit private class pointers (_UIBarBackground, _UINavigationBarContentView, _UIButtonBarButton) are resolved once in GSMain.mm.
 // Navigation bar (global across all apps — welded synchronously, zero delay, zero fallback):
-// 1. Weld full-width GlassPlatter onto _UIBarBackground (with FlexibleWidth|FlexibleHeight).
+// 1. The bar background itself stays native (no full-width glass on _UIBarBackground);
+//    only buttons/capsules get glass, nya-style.
 // 2. Place all nav button GlassPlatter pills/circles inside a dedicated GSUNavPillsHost
 //    inserted in UINavigationBar strictly BETWEEN _UIBarBackground and _UINavigationBarContentView,
 //    so button text/icons are physically always above glass and can NEVER be covered.
@@ -9,7 +10,8 @@
 //    A key that disappears fades out before detach — never pruned instantly, never hidden by
 //    an alpha/size threshold, and no display link chases geometry frame by frame. Frame writes
 //    are equality-guarded and ride UIKit's own animations; only a brand-new pill's first frame
-//    is written without animation so its backdrop never flashes. The title gets no glass.
+//    is written without animation so its backdrop never flashes. The centered title gets
+//    its own glass capsule behind the native title text (0.1.42); large titles get none.
 // 4. Plan 1: Lock navigation bar & button tint/title/text color to adaptive UIColor.labelColor
 //    (pure black in light mode, pure white in dark mode) at both layout and setter level
 //    so UIKit system blue never flashes back.
@@ -66,6 +68,7 @@ static void releaseNavMaterialGS(GSUNavMaterial *material);
 @property(nonatomic,strong) NSMutableArray<GSUNavButtonPlatter *> *buttons;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) BOOL toolbarSettleQueued;
+@property(nonatomic) BOOL navSettleQueued;
 @property(nonatomic) CGRect lastToolbarBounds;
 @property(nonatomic) NSUInteger lastToolbarBtnCount;
 @end
@@ -92,6 +95,7 @@ static void releaseNavMaterialGS(GSUNavMaterial *material);
 
 static char navStateKey,navMaterialKey,navBreakerKey;
 static BOOL gNavRestoringColor=NO;
+static BOOL gNavBypassCircuit=NO;
 static BOOL gNavBypassVevHook=NO;
 static NSHashTable<UIView *> *navManagedGS(void){
     static NSHashTable<UIView *> *owners;static dispatch_once_t once;
@@ -277,10 +281,22 @@ static void gsNavLeaveEntryGS(GSUNavState *state,GSUNavButtonPlatter *entry){
                          if(st)[st.buttons removeObjectIdenticalTo:entry];
                      }];
 }
+// Entries whose button is gone from the owner bar leave immediately (fade out),
+// even if a transition scan saw them in the outgoing content view. This is what
+// left the previous page's button glass on screen after a pop (0.1.41).
+static void gsNavPruneStaleGS(GSUNavState *state,UIView *owner){
+    if(!state || !owner)return;
+    for(GSUNavButtonPlatter *b in [state.buttons copy]){
+        if(!b.inBarHost || b.leaving)continue;
+        UIView *btn=b.button;
+        if(!btn || !btn.window || ![btn isDescendantOfView:owner])gsNavLeaveEntryGS(state,b);
+    }
+}
 // After a full scan: entries whose key was not seen this generation leave by fading out.
 // Scan misses (transient layout states) therefore never yank glass off screen instantly.
-static void gsNavDiffLeaveGS(GSUNavState *state){
+static void gsNavDiffLeaveGS(GSUNavState *state,UIView *owner){
     if(!state)return;
+    gsNavPruneStaleGS(state,owner);
     for(GSUNavButtonPlatter *b in [state.buttons copy]){
         if(b.inBarHost && !b.leaving && b.seenGen!=state.generation)gsNavLeaveEntryGS(state,b);
     }
@@ -365,129 +381,6 @@ static GSUNavPillsHost *ensureNavPillsHostGS(UINavigationBar *bar,GSUNavState *s
         }
     }];
     return host;
-}
-static UINavigationBar *navBarForBgVevGS(UIView *vev){
-    if(!vev || gNavBypassVevHook || !GSOn(@"Navigation"))return nil;
-    BOOL foundBg=NO;
-    UIView *p=vev;
-    for(NSInteger i=0;i<6 && p;i++,p=p.superview){
-        if(gsIsPlatterViewGS(p) || [p isKindOfClass:GSUNavPillsHost.class])return nil;
-        if([p isKindOfClass:gsClsUIBarBackgroundGS()])foundBg=YES;
-        if(foundBg && [p isKindOfClass:UINavigationBar.class]){
-            return (UINavigationBar *)p;
-        }
-    }
-    return nil;
-}
-static void gsSyncBarBgVevPlatterGS(UIVisualEffectView *vev,GSUNavMaterial *m){
-    if(!vev || !m)return;
-    UIView *target=vev.contentView ?: vev;
-    if(!m.active){
-        UIView *existing=objc_getAssociatedObject(target,&gsPlatterKey);
-        if(existing && existing.alpha>0.0)[UIView performWithoutAnimation:^{existing.alpha=0.0;}];
-        return;
-    }
-    CGRect b=navRectGS(target.bounds)?target.bounds:vev.bounds;
-    if(!navRectGS(b) || b.size.width<20 || b.size.height<20)return;
-    m.host=target;
-    UIView *glass=objc_getAssociatedObject(target,&gsPlatterKey);
-    if(!glass){
-        glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
-        glass.userInteractionEnabled=NO;
-        objc_setAssociatedObject(target,&gsPlatterKey,glass,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    glass=GSPlatterApply(target,b,0.0,22.0,75.0,58.0,45.0);
-    if(glass){
-        glass.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-        if(glass.alpha<0.99)[UIView performWithoutAnimation:^{glass.alpha=1.0;}];
-    }
-}
-static BOOL gsInterceptNavBgEffectsGS(UIVisualEffectView *vev,NSArray<UIVisualEffect *> *effects){
-    UINavigationBar *bar=navBarForBgVevGS(vev);
-    if(!bar)return NO;
-    NSHashTable<UIView *> *owners=navManagedGS();
-    if(![owners containsObject:bar])[owners addObject:bar];
-    GSUNavState *state=ensureNavStateGS(bar);
-    BOOL hasBlur=navArrayHasBlurGS(effects);
-    GSUNavMaterial *m=objc_getAssociatedObject(vev,&navMaterialKey);
-    if(hasBlur){
-        if(!m){
-            m=[GSUNavMaterial new];
-            m.owner=bar;m.view=vev;m.host=vev;
-            objc_setAssociatedObject(vev,&navMaterialKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [state.materials addObject:m];
-        }
-        m.usedBgEffects=YES;
-        m.originalBgEffects=effects;
-        m.active=YES;
-        gsSyncBarBgVevPlatterGS(vev,m);
-        return YES;
-    }
-    if(m){
-        m.active=NO;
-        gsSyncBarBgVevPlatterGS(vev,m);
-    }
-    return NO;
-}
-static BOOL gsInterceptNavEffectGS(UIVisualEffectView *vev,UIVisualEffect *effect){
-    UINavigationBar *bar=navBarForBgVevGS(vev);
-    if(!bar)return NO;
-    NSHashTable<UIView *> *owners=navManagedGS();
-    if(![owners containsObject:bar])[owners addObject:bar];
-    GSUNavState *state=ensureNavStateGS(bar);
-    BOOL hasBlur=[effect isKindOfClass:UIBlurEffect.class];
-    GSUNavMaterial *m=objc_getAssociatedObject(vev,&navMaterialKey);
-    if(hasBlur){
-        if(!m){
-            m=[GSUNavMaterial new];
-            m.owner=bar;m.view=vev;m.host=vev;
-            objc_setAssociatedObject(vev,&navMaterialKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [state.materials addObject:m];
-        }
-        m.usedBgEffects=NO;
-        m.originalEffect=effect;
-        m.active=YES;
-        gsSyncBarBgVevPlatterGS(vev,m);
-        return YES;
-    }
-    if(m && !m.usedBgEffects){
-        m.active=NO;
-        gsSyncBarBgVevPlatterGS(vev,m);
-    }
-    return NO;
-}
-static void applyBarBgVevsGS(UIView *root,UINavigationBar *bar,GSUNavState *state,NSInteger depth){
-    if(!root || depth<=0 || gsIsPlatterViewGS(root) || [root isKindOfClass:GSUNavPillsHost.class])return;
-    if([root isKindOfClass:UIVisualEffectView.class]){
-        UIVisualEffectView *vev=(UIVisualEffectView *)root;
-        BOOL hasDirectBlur=[vev.effect isKindOfClass:UIBlurEffect.class];
-        BOOL supportsBg=[vev respondsToSelector:@selector(backgroundEffects)] && [vev respondsToSelector:@selector(setBackgroundEffects:)];
-        NSArray<UIVisualEffect *> *bgArr=supportsBg?vev.backgroundEffects:nil;
-        BOOL hasBgBlur=navArrayHasBlurGS(bgArr);
-        GSUNavMaterial *m=objc_getAssociatedObject(vev,&navMaterialKey);
-        if(hasDirectBlur || hasBgBlur){
-            if(!m){
-                m=[GSUNavMaterial new];
-                m.owner=bar;m.view=vev;m.host=vev;
-                objc_setAssociatedObject(vev,&navMaterialKey,m,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                [state.materials addObject:m];
-            }
-            if(hasBgBlur){m.usedBgEffects=YES;m.originalBgEffects=bgArr;}
-            else{m.usedBgEffects=NO;m.originalEffect=vev.effect;}
-            m.active=YES;
-            BOOL prev=gNavBypassVevHook;gNavBypassVevHook=YES;
-            [UIView performWithoutAnimation:^{
-                if(m.usedBgEffects && supportsBg && vev.backgroundEffects.count)vev.backgroundEffects=@[];
-                if(vev.effect)vev.effect=nil;
-            }];
-            gNavBypassVevHook=prev;
-            gsSyncBarBgVevPlatterGS(vev,m);
-        }else if(m){
-            gsSyncBarBgVevPlatterGS(vev,m);
-        }
-        return;
-    }
-    for(UIView *c in root.subviews)applyBarBgVevsGS(c,bar,state,depth-1);
 }
 // Suppress native blur inside a view so GlassPlatter never stacks double blur.
 static void suppressNavVevGS(UIView *root,UIView *owner,GSUNavState *state,NSInteger depth){
@@ -948,6 +841,91 @@ static BOOL gsNavHasVisibleTextOrImageGS(UIView *v,NSInteger depth){
     }
     return NO;
 }
+// 0.1.42 merged capsule: buttons the system puts in one _UIButtonBarStackView
+// are one bar-button group (e.g. Photos heart+info, Select+...), so they get ONE
+// capsule spanning the group instead of separate circles. A standalone text
+// button (e.g. Edit) sits in its own stack/group and keeps its own capsule;
+// a text button inside a group (Select) merges with its group.
+static BOOL gsNavStackGroupEligibleGS(UIView *view){
+    if(![view isKindOfClass:gsClsButtonBarStackGS()])return NO;
+    if(gsNavFindSegmentedGS(view,4))return NO;
+    NSInteger count=0;
+    CGFloat midY=0;
+    for(UIView *child in view.subviews){
+        if(child.hidden || child.alpha<0.02 || gsIsPlatterViewGS(child))continue;
+        if(child.bounds.size.width<16.0 || child.bounds.size.height<16.0)continue;
+        if(!gsNavHasVisibleTextOrImageGS(child,4))continue;
+        CGFloat cy=CGRectGetMidY(child.frame);
+        if(count==0)midY=cy;
+        else if(fabs(cy-midY)>12.0)return NO;
+        count++;
+    }
+    return count>=2;
+}
+// 0.1.42 title capsule: the centered navigation title gets one glass capsule
+// behind the native title text, in the same pillsHost canvas as the buttons
+// (host sits below _UINavigationBarContentView, so the text always renders
+// above the glass and is never captured into it). The entry is keyed by the
+// title view itself, created once and reused; push/pop title changes just
+// recompute geometry, and the existing diff/prune/settle logic fades the
+// capsule out when the title goes away — no residue after a pop. Large
+// titles are untouched: while a large title is expanded the centered title
+// is faded out by UIKit, so no capsule is applied then; it appears with the
+// centered title when the bar collapses. Empty title -> no capsule.
+static void gsNavTitleContentBoxGS(UIView *v,UINavigationBar *bar,GSUNavPillsHost *host,NSInteger depth,BOOL usePresentation,CGRect *box){
+    if(!v || depth<=0 || v.hidden || gsIsPlatterViewGS(v) || [v isKindOfClass:GSUNavPillsHost.class])return;
+    if([v isKindOfClass:UILabel.class]){
+        UILabel *l=(UILabel *)v;
+        if(l.text.length || l.attributedText.length){
+            if(gsNavChainOpacityGS(l,bar,usePresentation)>0.02){
+                CGRect tight=[l textRectForBounds:l.bounds limitedToNumberOfLines:l.numberOfLines>0?l.numberOfLines:1];
+                if(CGRectIsEmpty(tight))tight=l.bounds;
+                CGRect r=gsNavConvertRectGS(l,tight,host,usePresentation);
+                if(navRectGS(r) && r.size.width>1 && r.size.height>1)
+                    *box=CGRectIsEmpty(*box)?r:CGRectUnion(*box,r);
+            }
+        }
+        return;
+    }
+    if([v isKindOfClass:UIImageView.class]){
+        UIImageView *iv=(UIImageView *)v;
+        if(iv.image && gsNavChainOpacityGS(iv,bar,usePresentation)>0.02){
+            CGRect r=gsNavConvertRectGS(iv,iv.bounds,host,usePresentation);
+            if(navRectGS(r) && r.size.width>1 && r.size.height>1)
+                *box=CGRectIsEmpty(*box)?r:CGRectUnion(*box,r);
+        }
+        if(!v.subviews.count)return;
+    }
+    for(UIView *c in v.subviews)gsNavTitleContentBoxGS(c,bar,host,depth-1,usePresentation,box);
+}
+static void applyNavTitleGS(UIView *titleView,UINavigationBar *bar,GSUNavState *state){
+    if(!titleView || !bar || !state)return;
+    // A segmented control used as titleView keeps its own capsule path.
+    if(gsNavFindSegmentedGS(titleView,4))return;
+    GSUNavPillsHost *pillsHost=ensureNavPillsHostGS(bar,state);
+    if(!pillsHost)return;
+    BOOL usePresentation=navBarInTransitionGS(bar);
+    CGRect box=CGRectZero;
+    gsNavTitleContentBoxGS(titleView,bar,pillsHost,6,usePresentation,&box);
+    // No visible centered title text (empty title, or large title expanded):
+    // don't touch seenGen, so diff-leave fades any existing capsule out.
+    if(CGRectIsEmpty(box))return;
+    CGRect frame=gsNavButtonPlatterRectGS(box,pillsHost.bounds,YES);
+    if(!navRectGS(frame) || frame.size.width<16 || frame.size.height<16)return;
+    GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(titleView,state,NO,YES);
+    if(![entry.key hasPrefix:@"title "])entry.key=[NSString stringWithFormat:@"title %p",(void *)titleView];
+    CGFloat radius=MIN(frame.size.width,frame.size.height)*0.5;
+    BOOL pillCreated=NO;
+    if(!entry.pill){
+        UIView *glass=(__bridge_transfer UIView *)GSCreateNavBarPlatter();
+        glass.userInteractionEnabled=NO;
+        if(!gGSPlatterCls)gGSPlatterCls=glass.class;
+        entry.pill=glass;
+        entry.lastRadius=-1.0;
+        pillCreated=YES;
+    }
+    gsNavApplyPillGeometryGS(entry,pillsHost,frame,radius,pillCreated);
+}
 static BOOL gsNavHasTrackedButtonGS(UIView *btn,GSUNavState *state){
     for(GSUNavButtonPlatter *b in state.buttons){
         if(b.button==btn && b.inBarHost)return YES;
@@ -958,10 +936,17 @@ static void scanNavButtonsGS(UIView *view,UINavigationBar *bar,GSUNavState *stat
     if(!view || depth<=0 || view.hidden || gsIsPlatterViewGS(view) || [view isKindOfClass:GSUNavPillsHost.class])return;
     if([view isKindOfClass:gsClsUIBarBackgroundGS()] || [view isKindOfClass:UISearchBar.class])return;
     Class photoCls=gsClsPhotoOverlayBtnGS();
-    // Title: no glass capsule (nya method). Descend only so a segmented control used as
-    // titleView still gets its capsule; plain title text is left alone.
+    // Title: one glass capsule behind the centered title text (0.1.42).
+    // Still descend so a segmented control used as titleView gets its own
+    // capsule instead (applyNavTitleGS skips segmented title views).
     if([view isKindOfClass:gsClsNavTitleControlGS()] || [view isKindOfClass:gsClsNavTitleViewGS()]){
+        applyNavTitleGS(view,bar,state);
         for(UIView *child in view.subviews)scanNavButtonsGS(child,bar,state,depth-1,discoverOnly);
+        return;
+    }
+    if(gsNavStackGroupEligibleGS(view)){
+        if(discoverOnly && gsNavHasTrackedButtonGS(view,state))return;
+        applyNavButtonGS(view,bar,state);
         return;
     }
     BOOL matched=NO;
@@ -993,6 +978,32 @@ static void navTransitionKickGS(UIView *view){
     if(!bar || !bar.window)return;
     // Layout-driven only: one full scan+diff now, UIKit animations carry the frames.
     renderNavGS(bar,nil);
+    // 0.1.42: during a push/pop both content views are in the bar, so the scan
+    // above still sees the outgoing page's buttons and keeps their glass. Run
+    // one settle scan after the transition ends so stale pills actually leave.
+    GSUNavState *state=objc_getAssociatedObject(bar,&navStateKey);
+    if(!state || state.navSettleQueued)return;
+    state.navSettleQueued=YES;
+    __weak UINavigationBar *weakBar=bar;
+    __weak GSUNavState *weakState=state;
+    void (^settle)(void)=^{
+        GSUNavState *st=weakState;
+        if(st)st.navSettleQueued=NO;
+        UINavigationBar *b=weakBar;
+        if(!b || !b.window || !GSOn(@"Navigation"))return;
+        BOOL prev=gNavBypassCircuit;gNavBypassCircuit=YES;
+        renderNavGS(b,nil);
+        gNavBypassCircuit=prev;
+    };
+    UINavigationController *nc=navControllerForBarGS(bar);
+    id<UIViewControllerTransitionCoordinator> tc=nc.transitionCoordinator;
+    if(tc){
+        [tc animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx){
+            dispatch_async(dispatch_get_main_queue(),settle);
+        }];
+    }else{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.45*NSEC_PER_SEC)),dispatch_get_main_queue(),settle);
+    }
 }
 static void navButtonWillMoveGS(UIView *btn,UIView *newSuperview){
     if(!btn || newSuperview)return;
@@ -1051,15 +1062,13 @@ static void renderNavGS(UINavigationBar *bar,UIView *trigger){
     if(!GSOn(@"Navigation")){restoreNavGS(bar);return;}
     if(!bar.window)return;
     // Never tear down on circuit-break; only pause redundant writes briefly.
-    if(!gsCircuitCheckGS(bar,&navBreakerKey,240,1.0,@"nav"))return;
+    if(!gNavBypassCircuit && !gsCircuitCheckGS(bar,&navBreakerKey,240,1.0,@"nav"))return;
     GSUNavState *state=ensureNavStateGS(bar);
     // Plan 1: Lock bar tintColor so UIKit never flashes system blue on buttons.
     if(!bar.tintColor || ![bar.tintColor isEqual:UIColor.labelColor])bar.tintColor=UIColor.labelColor;
     ensureNavPillsHostGS(bar,state);
-    // Directly replace native blur inside _UIBarBackground's UIVisualEffectView so our
-    // GlassPlatter inherits native alpha/hidden/frame 100% automatically.
+    // Bar background stays native; only button pills/capsules get glass.
     if(trigger && [trigger isKindOfClass:gsClsUIBarBackgroundGS()]){
-        applyBarBgVevsGS(trigger,bar,state,5);
         ensureNavPillsHostGS(bar,state);
         return;
     }
@@ -1068,30 +1077,31 @@ static void renderNavGS(UINavigationBar *bar,UIView *trigger){
         if([trigger isKindOfClass:gsClsButtonBarButtonGS()] ||
            (photoCls && [trigger isKindOfClass:photoCls])){
             applyNavButtonGS(trigger,bar,state);
+            gsNavPruneStaleGS(state,bar);
             return;
         }
         if([trigger isKindOfClass:UISegmentedControl.class]){
             applyNavButtonGS(trigger,bar,state);
+            gsNavPruneStaleGS(state,bar);
             return;
         }
         if([trigger isKindOfClass:gsClsModernBarButtonGS()]){
             UIView *ownerBtn=ancestorGS(trigger,gsClsButtonBarButtonGS());
             if(ownerBtn){
                 applyNavButtonGS(ownerBtn,bar,state);
+                gsNavPruneStaleGS(state,bar);
                 return;
             }
         }
     }
     state.generation++;
     for(UIView *branch in bar.subviews){
-        if([branch isKindOfClass:gsClsUIBarBackgroundGS()]){
-            applyBarBgVevsGS(branch,bar,state,5);
-        }else if([branch isKindOfClass:gsClsNavBarContentGS()]){
+        if([branch isKindOfClass:gsClsNavBarContentGS()]){
             scanNavButtonsGS(branch,bar,state,6,NO);
         }
     }
     ensureNavPillsHostGS(bar,state);
-    gsNavDiffLeaveGS(state);
+    gsNavDiffLeaveGS(state,bar);
 }
 static void navGS(UIView *view){
     if(!view)return;
@@ -1228,6 +1238,12 @@ static void scanToolbarButtonsGS(UIView *view,UIToolbar *tb,GSUNavPillsHost *pil
        [view isKindOfClass:UISegmentedControl.class] || [view isKindOfClass:UISlider.class] ||
        [view isKindOfClass:UISwitch.class] || [view isKindOfClass:UITextField.class] ||
        [view isKindOfClass:UIPageControl.class])return;
+    if(gsNavStackGroupEligibleGS(view)){
+        GSUNavButtonPlatter *entry=ensureNavButtonEntryGS(view,state,YES,YES);
+        GSPlatterRemove(view);
+        updateToolbarButtonPillGS(entry,tb,pillsHost,state);
+        return;
+    }
     if([view isKindOfClass:gsClsButtonBarButtonGS()]){
         if(gsIsInteractiveToolbarButtonGS(view) ||
            (view.bounds.size.width>=28.0 && view.bounds.size.width<=260.0 && gsNavHasVisibleTextOrImageGS(view,4))){
@@ -1301,7 +1317,7 @@ static void toolbarGS(UIView *view){
             scanToolbarButtonsGS(branch,tb,pillsHost,state,7);
         }
     }
-    gsNavDiffLeaveGS(state);
+    gsNavDiffLeaveGS(state,tb);
     BOOL tbGeomChanged=!CGRectEqualToRect(state.lastToolbarBounds,tb.bounds) || state.lastToolbarBtnCount!=state.buttons.count;
     state.lastToolbarBounds=tb.bounds;
     state.lastToolbarBtnCount=state.buttons.count;
@@ -1323,7 +1339,7 @@ static void toolbarGS(UIView *view){
                     scanToolbarButtonsGS(br,t,ph,st,7);
                 }
             }
-            gsNavDiffLeaveGS(st);
+            gsNavDiffLeaveGS(st,t);
         });
     }
 }

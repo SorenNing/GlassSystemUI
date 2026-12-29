@@ -330,6 +330,12 @@ static void afterIdBoolGS(Class c,SEL sel,void (^action)(id)){
     IMP next=imp_implementationWithBlock(^(id view,id arg,BOOL flag){((void(*)(id,SEL,id,BOOL))orig)(view,sel,arg,flag);action(view);});
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
 }
+static void afterBoolReturningIdGS(Class c,SEL sel,void (^action)(id)){
+    if(!claimHookGS(c,sel,3))return;
+    Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
+    IMP next=imp_implementationWithBlock(^(id view,BOOL value){id r=((id(*)(id,SEL,BOOL))orig)(view,sel,value);action(view);return r;});
+    class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
+}
 static void afterFloatGS(Class c,SEL sel,void (^action)(id)){
     if(!claimHookGS(c,sel,3))return;
     Method m=class_getInstanceMethod(c,sel);IMP orig=method_getImplementation(m);
@@ -379,33 +385,6 @@ static void hookLabelColorLockGS(void){
         ((void(*)(id,SEL,UIColor *))orig)(selfL,sel,out);
     });
     class_replaceMethod(c,sel,next,method_getTypeEncoding(m));
-}
-static void hookNavBgVevReplaceGS(void){
-    Class c=UIVisualEffectView.class;
-    SEL bgSel=@selector(setBackgroundEffects:);
-    if(claimHookGS(c,bgSel,3)){
-        Method m=class_getInstanceMethod(c,bgSel);IMP orig=method_getImplementation(m);
-        IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,NSArray<UIVisualEffect *> *effects){
-            if(!gGSNavOn || gNavBypassVevHook || !selfV.superview){
-                ((void(*)(id,SEL,NSArray<UIVisualEffect *> *))orig)(selfV,bgSel,effects);return;
-            }
-            NSArray<UIVisualEffect *> *out=gsInterceptNavBgEffectsGS(selfV,effects)?@[]:effects;
-            ((void(*)(id,SEL,NSArray<UIVisualEffect *> *))orig)(selfV,bgSel,out);
-        });
-        class_replaceMethod(c,bgSel,next,method_getTypeEncoding(m));
-    }
-    SEL efSel=@selector(setEffect:);
-    if(claimHookGS(c,efSel,3)){
-        Method m=class_getInstanceMethod(c,efSel);IMP orig=method_getImplementation(m);
-        IMP next=imp_implementationWithBlock(^(UIVisualEffectView *selfV,UIVisualEffect *effect){
-            if(!gGSNavOn || gNavBypassVevHook || !selfV.superview){
-                ((void(*)(id,SEL,UIVisualEffect *))orig)(selfV,efSel,effect);return;
-            }
-            UIVisualEffect *out=gsInterceptNavEffectGS(selfV,effect)?nil:effect;
-            ((void(*)(id,SEL,UIVisualEffect *))orig)(selfV,efSel,out);
-        });
-        class_replaceMethod(c,efSel,next,method_getTypeEncoding(m));
-    }
 }
 static void hookSearchAlphaLockGS(Class c){
     SEL sel=@selector(setAlpha:);
@@ -706,7 +685,7 @@ static void installGS(void){
             gsSearchSettingsChangedGS();
             gsSafariSettingsChangedGS();
         }];
-        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.41 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
+        GSLog(@"core",@"installed",[NSString stringWithFormat:@"v=0.1.42 en=%d nav=%d srch=%d flt=%d lib=%d sp=%d",
             GSOn(@"Enabled"),GSOn(@"Navigation"),GSOn(@"Search"),GSOn(@"Floating"),GSOn(@"Library"),GSOn(@"Spotlight")]);
         hookSearchAlphaLockGS(UIVisualEffectView.class);
         hookSearchAlphaLockGS(NSClassFromString(@"MTMaterialView"));
@@ -720,7 +699,6 @@ static void installGS(void){
         afterIdGS(UISearchTextField.class,@selector(didAddSubview:),^(id f,__unused id s){GSField(f);});
         installSpotlightGS();
         if([bundle isEqual:@"com.apple.springboard"] || [bundle.lowercaseString containsString:@"spotlight"]){installLibraryGS();return;}
-        hookNavBgVevReplaceGS();
         hookTintLockGS(UINavigationBar.class);
         hookTintLockGS(UIToolbar.class);
         hookTintLockGS(UIButton.class);
@@ -734,6 +712,7 @@ static void installGS(void){
         afterIdGS(UINavigationBar.class,@selector(didAddSubview:),^(id v,id s){if(s && !gsIsPlatterViewGS(s) && ![s isKindOfClass:GSUNavPillsHost.class])navTransitionKickGS(v);});
         afterIdGS(UINavigationBar.class,@selector(willRemoveSubview:),^(id v,id s){if(s && !gsIsPlatterViewGS(s) && ![s isKindOfClass:GSUNavPillsHost.class])navTransitionKickGS(v);});
         afterIdBoolGS(UINavigationBar.class,@selector(pushNavigationItem:animated:),^(id v){navTransitionKickGS(v);});
+        afterBoolReturningIdGS(UINavigationBar.class,@selector(popNavigationItemAnimated:),^(id v){navTransitionKickGS(v);});
         afterIdBoolGS(UINavigationBar.class,@selector(setItems:animated:),^(id v){navTransitionKickGS(v);});
         afterLayoutGS(NSClassFromString(@"_UINavigationBarContentView"),@selector(layoutSubviews),^(id v){navGS(v);});
         afterLayoutGS(NSClassFromString(@"_UINavigationBarTitleControl"),@selector(layoutSubviews),^(id v){navGS(v);});

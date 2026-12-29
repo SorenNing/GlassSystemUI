@@ -825,9 +825,10 @@ final class LGGlassSurface: UIView {
             onToneChanged?(isDark)
         }
 
-        let mapTransformOverride: SIMD4<Float>? = nil
-        let densityOverride: Float? = nil
-        let precomputedMip: MTLTexture? = nil
+        var mapTransformOverride: SIMD4<Float>? = nil
+        var densityOverride: Float? = nil
+        var precomputedMip: MTLTexture? = nil
+        var sharedBackdrop: MTLTexture? = nil
         var activeBackdropVersion: UInt64 = localBackdropVersion
 
         if isLens {
@@ -868,8 +869,39 @@ final class LGGlassSurface: UIView {
             } else {
                 cachedContent = nil
             }
+        } else if useSharedWindowBackdrop && !needsLocalShapes,
+                  let snap = LGWindowBackdropPool.shared.snapshot(
+                    for: win,
+                    targetRect: winRect,
+                    ctx: ctx,
+                    darkHint: isDark,
+                    activeFlow: inScrollFlow,
+                    force: forceCapture,
+                    excluding: Self.collectExcludedViews(in: win)
+                  ) {
+            // 0.1.42: one capture per window band per frame, shared by every
+            // surface in the band (nya-style). Previously each surface captured
+            // its own backdrop at 60Hz on the main thread, which stuttered badly.
+            // Band texture covers snap.winRect in window coordinates; map this
+            // surface's points into band UV (shader: uv = p*map.xy + map.zw).
+            sharedBackdrop = snap.raw
+            precomputedMip = snap.mip
+            let band = snap.winRect
+            if band.width > 0 && band.height > 0 {
+                mapTransformOverride = SIMD4<Float>(
+                    Float(1.0 / band.width),
+                    Float(1.0 / band.height),
+                    Float((winRect.minX - band.minX) / band.width),
+                    Float((winRect.minY - band.minY) / band.height)
+                )
+                densityOverride = Float(snap.mip.width) / Float(band.width)
+            }
+            detectedDarkness = snap.darkness
+            lastUsedSharedGPU = snap.usedGPU
+            activeBackdropVersion = snap.version
+            cachedContent = nil
         } else {
-            // In-process primary path: shared backdrop capture, signature-guarded
+            // Fallback per-surface capture (non-shared surfaces only), throttled.
             let minInterval: CFTimeInterval = inScrollFlow ? (1.0 / 60.0) : 0.40
             let needCapture = needsLocalShapes || forceCapture || cachedBackdrop == nil || (now - lastCaptureTime) >= minInterval
             if needCapture {
@@ -904,7 +936,7 @@ final class LGGlassSurface: UIView {
             cachedContent = nil
         }
 
-        guard let backdrop = cachedBackdrop else { return }
+        guard let backdrop = sharedBackdrop ?? cachedBackdrop else { return }
 
         let rad: CGFloat = cornerRadiusValue < 0
             ? min(bounds.width, bounds.height) * 0.5

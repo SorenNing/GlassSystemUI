@@ -772,7 +772,10 @@ final class LGWindowBackdropPool {
         // At rest: 5Hz lightweight hash-probe catches any async image/page swap with 0 GPU work when unchanged!
         let minInterval: CFTimeInterval
         if activeFlow {
-            minInterval = entry.usedGPU ? (1.0 / 30.0) : (1.0 / 120.0)
+            // 0.1.42: one shared band capture per frame at the same 60Hz the
+            // per-surface path used; smoothness comes from deduplication,
+            // not from lowering refresh rate or capture quality.
+            minInterval = 1.0 / 60.0
         } else {
             minInterval = entry.usedGPU ? 0.65 : 0.18
         }
@@ -781,15 +784,18 @@ final class LGWindowBackdropPool {
             || abs(entry.bandRect.height - bandRect.height) > 20.0
             || abs(entry.bandRect.width - bandRect.width) > 40.0
 
-        let gpuCooldownOk = !entry.usedGPU || force || (now - st.lastGPUReadbackTime) >= (activeFlow ? (1.0 / 30.0) : 0.65)
-        let needProbe = force || entry.rawTexture == nil || entry.mipTexture == nil || rectChanged
+        let gpuCooldownOk = !entry.usedGPU || force || (now - st.lastGPUReadbackTime) >= (activeFlow ? (1.0 / 60.0) : 0.65)
+        // Force (didMoveToWindow/invalidate from many surfaces in one frame)
+        // must not recapture per surface: at most one forced capture per 1/60s.
+        let forceDue = force && (entry.rawTexture == nil || (now - entry.lastCaptureTime) >= (1.0 / 60.0))
+        let needProbe = forceDue || entry.rawTexture == nil || entry.mipTexture == nil || rectChanged
             || ((now - entry.lastCaptureTime) >= minInterval && gpuCooldownOk)
 
         if needProbe {
             var sampledDarkness: Float = entry.darkness
             var pixelsChanged: Bool = false
             // 0.5x on tight 72pt band (~215x36px = 30KB) is blazingly fast and optically exact
-            let captureScale: CGFloat = entry.usedGPU ? 0.35 : 0.5
+            let captureScale: CGFloat = 0.5 // same as 0.1.41 per-surface capture; no quality cut
             if let tex = entry.capturer.captureWindowBackdrop(
                 window: window,
                 regionInWindow: bandRect,
