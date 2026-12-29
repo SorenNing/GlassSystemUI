@@ -137,8 +137,13 @@ def verify(deb, scheme):
     require(files[metallib][:4] == b'MTLB' and len(files[metallib]) > 4096, 'Invalid LiquidGlass metallib')
     require(modes[path] & 0o111, 'Dylib not executable')
     binary = files[path]
-    for marker in (b'GSCreatePlatter', b'GSGlassPlatterView', b'LGGlassSurface', b'lgGlassFragment', b'LiquidGlass.metallib', b'GSUNavMaterial', b'GSUNavState', b'GSUNativeSearchState', b'GSUDockHost', b'GSUBreakerState', b'DiagnosticLogs', b'_UIBarBackground', b'PXCuratedLibraryOverlayButton', b'SBHSearchTextField', b'SPUIHeaderBlurView'):
-        require(marker in binary, 'Missing system UI integration')
+    # lgGlassFragment is a Metal shader function name: it lives in the
+    # compiled metallib, not reliably in the dylib (run #50 failed here).
+    # Check it against the metallib payload instead.
+    require(b'lgGlassFragment' in files[metallib], 'Missing lgGlassFragment in metallib')
+    markers = (b'GSCreatePlatter', b'GSGlassPlatterView', b'LGGlassSurface', b'LiquidGlass.metallib', b'GSUNavMaterial', b'GSUNavState', b'GSUNativeSearchState', b'GSUDockHost', b'GSUBreakerState', b'DiagnosticLogs', b'_UIBarBackground', b'PXCuratedLibraryOverlayButton', b'SBHSearchTextField', b'SPUIHeaderBlurView')
+    missing = [m.decode() for m in markers if m not in binary]
+    require(not missing, 'Missing system UI integration markers: ' + ', '.join(missing))
     require(not any(k in binary for k in (b'GSUActionRow',b'GSUCompact',b'GSUNavOverlay',b'GSULibrarySurface',b'GSUShareSurface',b'GSUShareCard',b'GSUShareAnimator',b'GSUShareListState',b'GSUShareCompletion',b'GSUShareMaterial',b'GSUShareState',b'GSUCard',b'GSUTransition',b'UIActivityViewController',b'com.apple.sharinguiservice')), 'Old overlay or share code present')
     bins = []
     require(platform.system() == 'Darwin', 'Strict codesign verification requires macOS')
