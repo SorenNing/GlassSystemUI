@@ -110,7 +110,7 @@ def main():
     metadata.mkdir()
     control = (P / 'control').read_text().replace('Architecture: iphoneos-arm64\n', 'Architecture: ' + architecture + '\n')
     if args.scheme == 'roothide':
-        control = control.replace(', preferenceloader\n', ', preferenceloader, roothide (>= 0.0.1)\n')
+        control = control.replace(', com.opa334.libsandy\n', ', com.opa334.libsandy, roothide (>= 0.0.1)\n')
     docs = stage / prefix / 'usr/share/doc/com.ning.glasssystemui'
     docs.mkdir(parents=True)
     if args.scheme == 'roothide':
