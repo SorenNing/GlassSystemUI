@@ -1,5 +1,5 @@
-name: Manual authorized dual architecture build
-run-name: One authorized dual build at ${{ inputs.commit }}
+name: Manual authorized RootHide arm64e build
+run-name: One authorized RootHide arm64e build at ${{ inputs.commit }}
 on:
   workflow_dispatch:
     inputs:
@@ -8,11 +8,11 @@ on:
         required: true
         type: string
       authorization:
-        description: Consume the single explicitly granted dual-architecture permission
+        description: Consume the single explicitly granted RootHide arm64e permission
         required: true
         type: choice
         options:
-          - ONE_AUTHORIZED_DUAL_BUILD
+          - ONE_AUTHORIZED_ROOTHIDE_BUILD
 permissions:
   contents: read
 concurrency:
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Reject reruns and mismatched permission
@@ -30,31 +30,21 @@ jobs:
           EXPECTED: ${{ inputs.commit }}
         run: |
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$AUTH" = ONE_AUTHORIZED_DUAL_BUILD
+          test "$AUTH" = ONE_AUTHORIZED_ROOTHIDE_BUILD
           test "$EXPECTED" = "$GITHUB_SHA"
           test ${#EXPECTED} = 40
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify untouched GlassPlatter and system UI contract
+      - name: Verify source contracts and exact integrated optics provenance
         run: |
           python3 tests/test_contracts.py
-      - name: Native Apple clang build and strict package validation (rootless + roothide)
+      - name: Native Apple arm64e build and strict RootHide package validation
         env:
           SOURCE_DATE_EPOCH: '0'
         run: |
-          for scheme in rootless roothide; do
-            python3 tools/build-manual.py --scheme "$scheme" --authorization I_HAVE_NEW_EXPLICIT_BUILD_PERMISSION
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: glasssystemui-rootless
-          path: |
-            build/manual-rootless/*.deb
-            build/manual-rootless/*-verification.json
-          if-no-files-found: error
-          retention-days: 30
+          python3 tools/build-manual.py --scheme roothide --authorization I_HAVE_NEW_EXPLICIT_BUILD_PERMISSION
       - uses: actions/upload-artifact@v4
         with:
           name: glasssystemui-roothide

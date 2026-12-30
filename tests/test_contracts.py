@@ -97,3 +97,4 @@ for name in re.findall(r'(?m)^static [\w *]+?\b(\w+)\(', main):
     first = next(line for line in main.splitlines() if re.search(r'\b' + name + r'\(', line))
     assert first.startswith('static '), f'{name}: {first}'
 print('Static function ordering OK')
+runpy.run_path(str(root/'tests/test_optics.py'))

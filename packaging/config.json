@@ -3,12 +3,12 @@
   "displayName": "GlassSystemUI",
   "repository": "SorenNing/GlassSystemUI",
   "package": "com.ning.glasssystemui",
-  "version": "0.1.18",
+  "version": "0.1.43",
   "deployment": "17.0",
-  "glassBaseline": "ning682/GlassPlatter df6eca8f00abcdd078b1aafc431223388558f706",
+  "glassBaseline": "SorenNing/iOS27GlassKit 74905304d006a86283400e794442c38f8e3424a9 SystemGlass + native and in-process LiquidGlassCore",
   "author": "Ning",
   "maintainer": "Ning",
-  "buildPolicy": "workflow_dispatch only; source sync plus per-blob verification first; one authorized dual run; no automatic retries",
+  "buildPolicy": "workflow_dispatch only; exact synchronized commit; one authorized RootHide arm64e run; no rootless job; no automatic retries",
   "variants": {
     "rootless": {
       "arch": "arm64",

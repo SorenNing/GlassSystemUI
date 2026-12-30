@@ -23,6 +23,7 @@ def macho(raw, arch, expected_filetype=6):
     pos = 32
     dependencies = []
     signature = False
+    embedded_optics = None
     for _ in range(count):
         require(pos + 8 <= 32 + size, 'Truncated load command')
         cmd, cmdsize = struct.unpack_from('<II', raw, pos)
@@ -32,6 +33,26 @@ def macho(raw, arch, expected_filetype=6):
             offset = struct.unpack_from('<I', raw, pos + 8)[0]
             require(24 <= offset < cmdsize, 'Invalid dylib name offset')
             dependencies.append(raw[pos + offset:pos + cmdsize].split(b'\0')[0].decode())
+        if cmd == 0x19:  # LC_SEGMENT_64; section_64 is 80 bytes.
+            require(cmdsize >= 72, 'Short segment command')
+            section_count = struct.unpack_from('<I', raw, pos + 64)[0]
+            require(72 + section_count * 80 <= cmdsize, 'Truncated sections')
+            for section in range(section_count):
+                off = pos + 72 + section * 80
+                sectname = raw[off:off + 16].split(b'\0')[0]
+                segname = raw[off + 16:off + 32].split(b'\0')[0]
+                if (segname, sectname) != (b'__TEXT', b'__gsui_metal'):
+                    continue
+                require(embedded_optics is None, 'Duplicate embedded optical library')
+                length = struct.unpack_from('<Q', raw, off + 40)[0]
+                start = struct.unpack_from('<I', raw, off + 48)[0]
+                require(length > 4 and start + length <= len(raw), 'Truncated optical library')
+                library = raw[start:start + length]
+                require(library[:4] == b'MTLB', 'Embedded optics are not a real metallib')
+                for entry in (b'lgVertexPassthrough', b'lgBlurPyramidFragment', b'lgGlassFragment'):
+                    require(entry in library, 'Missing optical shader entry: ' + entry.decode())
+                embedded_optics = {'section': '__TEXT,__gsui_metal', 'bytes': length,
+                                   'sha256': digest(library)}
         if cmd == 0x1d:
             require(cmdsize >= 16, 'Short signature command')
             off, length = struct.unpack_from('<II', raw, pos + 8)
@@ -41,6 +62,8 @@ def macho(raw, arch, expected_filetype=6):
         pos += cmdsize
     require(pos == 32 + size, 'Load command size mismatch')
     require(signature, 'Missing LC_CODE_SIGNATURE')
+    require((embedded_optics is not None) == (expected_filetype == 6),
+            'Main dylib must embed optics; Preferences bundle must not')
     root = '@loader_path/.jbroot/usr/lib/libroothide.dylib'
     require((root in dependencies) == (arch == 'roothide'), 'RootHide dependency isolation failed')
     return {
@@ -48,6 +71,7 @@ def macho(raw, arch, expected_filetype=6):
         'cpuSubtype': hex(subtype),
         'fileType': {6: 'MH_DYLIB', 8: 'MH_BUNDLE'}.get(filetype, str(filetype)),
         'embeddedSignature': True,
+        'embeddedOptics': embedded_optics,
         'dependencies': dependencies,
     }
 
@@ -101,14 +125,22 @@ def verify(deb, scheme):
     require(control.get('Architecture') == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), 'Wrong architecture')
     require(control.get('Name') == 'GlassSystemUI' and control.get('Package') == 'com.ning.glasssystemui', 'Wrong package identity')
     require(control.get('Author') == 'Ning' and control.get('Maintainer') == 'Ning', 'Wrong authorship')
-    require(control.get('Version') == '0.1.39', 'Wrong version')
+    require(control.get('Version') == '0.1.43', 'Wrong version')
     depends = 'mobilesubstrate, firmware (>= 17.0), preferenceloader' + (', roothide (>= 0.0.1)' if scheme == 'roothide' else '')
     require(control.get('Depends') == depends and int(control.get('Installed-Size', '0')) > 0, 'Wrong dependencies or size')
     prefix = 'var/jb/' if scheme == 'rootless' else ''
     base = prefix + 'Library/MobileSubstrate/DynamicLibraries/GlassSystemUI'
     docs = prefix + 'usr/share/doc/com.ning.glasssystemui/'
     path = base + '.dylib'
-    expected = {path, base + '.plist', docs + 'NOTICE', docs + 'GlassPlatter-LICENSE'}
+    backboard = base + 'Backboard.dylib'
+    backboard_filter = base + 'Backboard.plist'
+    expected = {path, base + '.plist', backboard, backboard_filter,
+                docs + 'NOTICE', docs + 'GlassPlatter-LICENSE',
+                docs + 'OPTICS-NOTICE.md', docs + 'optics-provenance.json'}
+    project = Path(__file__).resolve().parents[1]
+    for notice in ('OPTICS-NOTICE.md', 'optics-provenance.json'):
+        require(files.get(docs + notice) == (project / 'packaging' / notice).read_bytes(),
+                'Wrong optical provenance: ' + notice)
     if scheme == 'roothide': expected.add(docs + 'RootHide-LICENSE')
     bundle = prefix + 'Library/PreferenceBundles/GlassSystemUIPrefs.bundle/'
     loader = prefix + 'Library/PreferenceLoader/Preferences/GlassSystemUI.plist'
@@ -132,15 +164,22 @@ def verify(deb, scheme):
     expected_filter = plistlib.loads((Path(__file__).resolve().parents[1] / 'src/Filter.plist').read_bytes())
     pkg_filter = plistlib.loads(files[base + '.plist'])
     require(pkg_filter == expected_filter and pkg_filter == {'Filter': {'Bundles': ['com.apple.springboard', 'com.apple.UIKit']}}, 'Wrong process filter')
-    require(modes[path] & 0o111, 'Dylib not executable')
+    require(modes[path] & 0o111 and modes[backboard] & 0o111, 'Dylib not executable')
+    require(plistlib.loads(files[backboard_filter]) == plistlib.loads((project / 'src/Backboard/Filter.plist').read_bytes()),
+            'Wrong backboardd process filter')
+    require(b'com.ning.gsui.backboard.ready' in files[backboard], 'Missing standalone native ready channel')
+    require(b'com.ning.gsui.' in files[backboard] and b'com.ning.lgui.' not in files[backboard],
+            'Native filter namespace is not isolated')
     binary = files[path]
     for marker in (b'GSCreatePlatter', b'GSGlassPlatterView', b'GSUNavMaterial', b'GSUNavState', b'GSUNativeSearchState', b'GSUDockHost', b'GSUBreakerState', b'DiagnosticLogs', b'_UIBarBackground', b'PXCuratedLibraryOverlayButton', b'SBHSearchTextField', b'SPUIHeaderBlurView'):
         require(marker in binary, 'Missing system UI integration')
     require(not any(k in binary for k in (b'GSUActionRow',b'GSUCompact',b'GSUNavOverlay',b'GSULibrarySurface',b'GSUShareSurface',b'GSUShareCard',b'GSUShareAnimator',b'GSUShareListState',b'GSUShareCompletion',b'GSUShareMaterial',b'GSUShareState',b'GSUCard',b'GSUTransition',b'UIActivityViewController',b'com.apple.sharinguiservice')), 'Old overlay or share code present')
+    require(b'GSUISurfaceFilter' in binary and b'com.ning.gsui.backboard.ready' in binary,
+            'Missing UI-side standalone native filter bridge')
     bins = []
     require(platform.system() == 'Darwin', 'Strict codesign verification requires macOS')
     with tempfile.TemporaryDirectory(prefix='l3-verify-') as temp:
-        for name, kind in ((path, 6), (prefs, 8)):
+        for name, kind in ((path, 6), (backboard, 6), (prefs, 8)):
             data = files[name]
             info = macho(data, scheme, kind)
             if kind == 8:
@@ -153,6 +192,8 @@ def verify(deb, scheme):
             require(result.returncode == 0, 'codesign strict verification failed: ' + result.stderr)
             info.update({'path': name, 'sha256': digest(data), 'codesignStrictPassed': True})
             bins.append(info)
+    require(bins[0]['embeddedOptics'] == bins[1]['embeddedOptics'],
+            'UI and backboardd optical libraries must be byte-identical')
     report = {
         'scheme': scheme,
         'deb': deb.name,

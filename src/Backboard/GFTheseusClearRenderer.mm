@@ -1,0 +1,239 @@
+/* Unified @glass-hq/liquid-glass `clear` material renderer for NotificationGlass (backboardd).
+ * Replaces legacy Theseus shaders with the exact same 71-field LiquidGlass.metal clear recipe
+ * shared across all iOS27GlassKit surfaces, running at native 120Hz inside QuartzCore.
+ */
+#import "GFTheseusClearRenderer.h"
+#import "LGBackboardClearRenderer.h"
+#include <math.h>
+#include <string.h>
+
+#ifndef GSUIGF_TESTING
+#include "LNTheseusMetallib.inc"
+#endif
+
+void GSUIGFTheseusBuildClearParams(float widthPx,
+                               float heightPx,
+                               float radiusPt,
+                               float pixelsPerPoint,
+                               bool isDark,
+                               bool continuousCapsule,
+                               bool hasCoarseBlur,
+                               GSUIGFTheseusGlassParams *outParams) {
+    (void)widthPx; (void)heightPx; (void)radiusPt; (void)pixelsPerPoint;
+    (void)isDark; (void)continuousCapsule; (void)hasCoarseBlur;
+    if (outParams) memset(outParams, 0, sizeof(*outParams));
+}
+
+void GSUIGFTheseusComputeBlurSpec(float pixelsPerPoint,
+                              int32_t *outDetailRadius,
+                              float *outDetailSigmaPx,
+                              int32_t *outCoarseRadius,
+                              float *outCoarseSigmaPx) {
+    (void)pixelsPerPoint;
+    if (outDetailRadius) *outDetailRadius = 0;
+    if (outDetailSigmaPx) *outDetailSigmaPx = 0.0f;
+    if (outCoarseRadius) *outCoarseRadius = 0;
+    if (outCoarseSigmaPx) *outCoarseSigmaPx = 0.0f;
+}
+
+void GSUIGFTheseusComputeGaussianWeights(int32_t radius, float sigma, float *outWeights) {
+    (void)sigma;
+    if (outWeights && radius >= 0) {
+        outWeights[0] = 1.0f;
+        for (int32_t i = 1; i <= radius; ++i) outWeights[i] = 0.0f;
+    }
+}
+
+BOOL GSUIGFTheseusRenderToDestinationWithRects(id<MTLDevice> device,
+                                           id<MTLLibrary> explicitLibrary,
+                                           id<MTLCommandBuffer> commandBuffer,
+                                           id<MTLTexture> sourceTexture,
+                                           id<MTLTexture> destinationTexture,
+                                           const GSUIGFSurfaceRect *sourceRect,
+                                           const GSUIGFSurfaceRect *destinationRect,
+                                           const GSUIGFFolderGeometryState *geometry,
+                                           bool isDark,
+                                           bool hasWorldOrigin,
+                                           int32_t dstWorldX,
+                                           int32_t dstWorldY,
+                                           const GSUIGFTheseusSurfaceMapping *resolved,
+                                           uint64_t packedStyle) {
+    if (!device || !commandBuffer || !sourceTexture || !destinationTexture) return NO;
+    GSUIGFTheseusSurfaceMapping mapping{};
+    if (resolved) {
+        mapping = *resolved;
+    } else {
+        GSUIGFTheseusSurfaceStatus st = GSUIGFTheseusResolveSurfaceRects(
+            sourceTexture.width, sourceTexture.height, sourceRect,
+            destinationTexture.width, destinationTexture.height, destinationRect,
+            geometry, &mapping, hasWorldOrigin, dstWorldX, dstWorldY);
+        if (st != GSUIGFTheseusSurfaceLocal) return NO;
+    }
+
+    GSUILGBackboardRenderRequest req{};
+    req.widthPx = mapping.widthPx;
+    req.heightPx = mapping.heightPx;
+    req.fullWidthPx = mapping.fullWidthPx;
+    req.fullHeightPx = mapping.fullHeightPx;
+    req.clipOffsetX = mapping.clipOffsetX;
+    req.clipOffsetY = mapping.clipOffsetY;
+    if (geometry && geometry->valid) {
+        req.cornerRadiusPt = geometry->continuousCapsule ? -1.0f : geometry->cornerRadiusPt;
+    } else {
+        req.cornerRadiusPt = 20.0f;
+    }
+    req.pixelsPerPoint = mapping.pixelsPerPoint > 0.5f ? mapping.pixelsPerPoint : 3.0f;
+    req.srcCropX = mapping.cropSource ? mapping.cropX : 0;
+    req.srcCropY = mapping.cropSource ? mapping.cropY : 0;
+    req.srcCropW = mapping.cropSource ? mapping.cropW : sourceTexture.width;
+    req.srcCropH = mapping.cropSource ? mapping.cropH : sourceTexture.height;
+    req.dstX = mapping.dstX;
+    req.dstY = mapping.dstY;
+    req.coversFullDestination = mapping.coversFullDestination;
+    // Decode once per notification request. A concurrent card or UI pass
+    // must never supply part of this frame's settings.
+    const GSUILNStyleState st = GSUILNUnpackStyleState(packedStyle);
+    const uint8_t appMode = st.appearanceMode;
+    req.isDark = (appMode == 1U) ? false : ((appMode == 2U) ? true : isDark);
+    req.isRegular = st.isRegular;
+    req.milky = st.milkyEnabled ? st.milkyPct / 100.0f : 0.0f;
+    req.jellyGain = st.jellyPct / 60.0f;
+    req.refractionGain = st.refractPct / 60.0f;
+    req.blurGain = st.blurPct / 30.0f;
+    req.rimGain = st.rimDarkPct / 60.0f;
+    req.customNotifStyle = req.milky > 0.0f || req.jellyGain != 1.0f ||
+        req.refractionGain != 1.0f || req.blurGain != 1.0f || req.rimGain != 1.0f;
+
+#ifndef GSUIGF_TESTING
+    const uint8_t *bytes = kGSUITheseusMetallibBytes;
+    const size_t size = kGSUITheseusMetallibSize;
+#else
+    const uint8_t *bytes = nullptr;
+    const size_t size = 0;
+#endif
+    if (req.isRegular) {
+        return GSUILGBackboardRenderGlass(device, explicitLibrary, bytes, size,
+                                      commandBuffer, sourceTexture, destinationTexture, &req);
+    }
+    return GSUILGBackboardRenderClear(device, explicitLibrary, bytes, size,
+                                  commandBuffer, sourceTexture, destinationTexture, &req);
+}
+
+BOOL GSUIGFTheseusRenderToDestination(id<MTLDevice> device,
+                                  id<MTLLibrary> explicitLibrary,
+                                  id<MTLCommandBuffer> commandBuffer,
+                                  id<MTLTexture> sourceTexture,
+                                  id<MTLTexture> destinationTexture,
+                                  const GSUIGFFolderGeometryState *geometry,
+                                  bool isDark) {
+    return GSUIGFTheseusRenderToDestinationWithRects(device, explicitLibrary, commandBuffer,
+                                                 sourceTexture, destinationTexture,
+                                                 nil, nil, geometry, isDark, false, 0, 0, nullptr);
+}
+
+BOOL GSUIGFTheseusRenderUIGlassToDestinationEx(id<MTLDevice> device,
+                                           id<MTLLibrary> explicitLibrary,
+                                           id<MTLCommandBuffer> commandBuffer,
+                                           id<MTLTexture> sourceTexture,
+                                           id<MTLTexture> destinationTexture,
+                                           const GSUIGFSurfaceRect *sourceRect,
+                                           const GSUIGFSurfaceRect *destinationRect,
+                                           uint32_t matKind,
+                                           bool isDark,
+                                           float pixelsPerPoint,
+                                           float cornerRadiusPt,
+                                           bool isMergedSearch,
+                                           float mergeGapPt) {
+    if (!device || !commandBuffer || !sourceTexture || !destinationTexture) return NO;
+    const uint64_t srcTexW = sourceTexture.width;
+    const uint64_t srcTexH = sourceTexture.height;
+    const uint64_t dstTexW = destinationTexture.width;
+    const uint64_t dstTexH = destinationTexture.height;
+    if (!srcTexW || !srcTexH || !dstTexW || !dstTexH ||
+        srcTexW > 8192ULL || srcTexH > 8192ULL ||
+        dstTexW > 8192ULL || dstTexH > 8192ULL) return NO;
+
+    GSUIGFSurfaceRect sRect = sourceRect ? *sourceRect : (GSUIGFSurfaceRect){0ULL, 0ULL, srcTexW, srcTexH};
+    GSUIGFSurfaceRect dRect = destinationRect ? *destinationRect : (GSUIGFSurfaceRect){0ULL, 0ULL, dstTexW, dstTexH};
+    if (!sRect.w || !sRect.h || !dRect.w || !dRect.h ||
+        sRect.x > srcTexW || sRect.w > srcTexW - sRect.x ||
+        sRect.y > srcTexH || sRect.h > srcTexH - sRect.y ||
+        dRect.x > dstTexW || dRect.w > dstTexW - dRect.x ||
+        dRect.y > dstTexH || dRect.h > dstTexH - dRect.y) return NO;
+
+    const uint64_t sW = sRect.w, sH = sRect.h;
+    const uint64_t dW = dRect.w, dH = dRect.h;
+    // Reject degenerate slivers and full-screen framebuffers
+    if (dW < 16ULL || dH < 16ULL) return NO;
+    if (dW >= 1120ULL && dH >= 2000ULL) return NO;
+    if (sW >= 1120ULL && sH >= 2000ULL && (dW < 900ULL || dH < 1600ULL)) return NO;
+
+    const uint64_t cropW = sW < dW ? sW : dW;
+    const uint64_t cropH = sH < dH ? sH : dH;
+    const uint64_t cropX = sRect.x + (sW - cropW) / 2ULL;
+    const uint64_t cropY = sRect.y + (sH - cropH) / 2ULL;
+
+    const float scale = (pixelsPerPoint >= 1.0f && pixelsPerPoint <= 4.0f) ? pixelsPerPoint : 3.0f;
+    const bool isRegular = (matKind == LN_UI_MAT_REGULAR);
+    const float totalShortPt = fminf((float)dW, (float)dH) / scale;
+    const float solvedInsetPt = isMergedSearch
+        ? LN_UI_GLASS_PAD_PT
+        : GSUILNUIGlassSolveInsetFromTotal(totalShortPt, isRegular);
+
+    GSUILGBackboardRenderRequest req{};
+    req.widthPx = (float)dW;
+    req.heightPx = (float)dH;
+    req.fullWidthPx = (float)dW;
+    req.fullHeightPx = (float)dH;
+    req.clipOffsetX = 0.0f;
+    req.clipOffsetY = 0.0f;
+    req.cornerRadiusPt = isMergedSearch ? -1.0f : cornerRadiusPt;
+    req.insetPt = solvedInsetPt;
+    req.pixelsPerPoint = scale;
+    req.srcCropX = cropX;
+    req.srcCropY = cropY;
+    req.srcCropW = cropW;
+    req.srcCropH = cropH;
+    req.dstX = dRect.x;
+    req.dstY = dRect.y;
+    req.coversFullDestination = (dRect.x == 0ULL && dRect.y == 0ULL && dW == dstTexW && dH == dstTexH);
+    req.isDark = isDark;
+    req.isRegular = isRegular;
+    // Map LN_UI_MAT_* (0..4) -> GSUILGBackboardRenderRequest.materialKind (1..5)
+    req.materialKind = (uint8_t)((matKind <= LN_UI_MAT_THUMB) ? (matKind + 1U) : 1U);
+    req.hasMergedSearch = isMergedSearch;
+    req.mergeGapPt = mergeGapPt;
+    req.mergeMeltPt = 12.0f;
+
+#ifndef GSUIGF_TESTING
+    const uint8_t *bytes = kGSUITheseusMetallibBytes;
+    const size_t size = kGSUITheseusMetallibSize;
+#else
+    const uint8_t *bytes = nullptr;
+    const size_t size = 0;
+#endif
+    return GSUILGBackboardRenderGlass(device, explicitLibrary, bytes, size,
+                                  commandBuffer, sourceTexture, destinationTexture, &req);
+}
+
+BOOL GSUIGFTheseusRenderUIGlassToDestination(id<MTLDevice> device,
+                                         id<MTLLibrary> explicitLibrary,
+                                         id<MTLCommandBuffer> commandBuffer,
+                                         id<MTLTexture> sourceTexture,
+                                         id<MTLTexture> destinationTexture,
+                                         const GSUIGFSurfaceRect *sourceRect,
+                                         const GSUIGFSurfaceRect *destinationRect,
+                                         bool isRegular,
+                                         bool isDark,
+                                         float pixelsPerPoint,
+                                         float cornerRadiusPt) {
+    return GSUIGFTheseusRenderUIGlassToDestinationEx(
+        device, explicitLibrary, commandBuffer, sourceTexture, destinationTexture,
+        sourceRect, destinationRect,
+        isRegular ? LN_UI_MAT_REGULAR : LN_UI_MAT_CLEAR,
+        isDark, pixelsPerPoint, cornerRadiusPt, false, 0.0f);
+}
+
+void GSUIGFTheseusRendererShutdown(void) {
+    GSUILGBackboardRendererShutdown();
+}
